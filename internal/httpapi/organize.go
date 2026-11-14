@@ -22,6 +22,16 @@ import (
 // 一行 JSON，读写都走同一个结构体。
 const settingOrganizeConfig = "organize_config"
 
+// offlineFailureSkipReason 命中「离线失败名单」时返回跳过原因，否则返回空串。
+//
+// 预览和执行两处都用它，保证界面显示的跳过理由与实际行为一致。
+func offlineFailureSkipReason(name string, failures map[string]bool) string {
+	if store.MatchOfflineFailure(name, failures) {
+		return "离线下载失败的残留，未入库"
+	}
+	return ""
+}
+
 func (s *Server) loadOrganizeConfig(ctx context.Context) organize.Config {
 	raw, ok := s.st.GetSetting(ctx, settingOrganizeConfig)
 	if !ok || strings.TrimSpace(raw) == "" {
@@ -318,6 +328,13 @@ func (s *Server) handleOrganizeScan(w http.ResponseWriter, r *http.Request) {
 			out = append(out, sr)
 			continue
 		}
+		// 离线下载失败后 115 会留下残缺目录，预览里也要如实标成「不会入库」，
+		// 否则界面显示一条待整理、执行时却被跳过，看起来像整理器坏了。
+		failures, err := s.st.RecentOfflineFailures(ctx, accountID, store.OfflineFailureTTL)
+		if err != nil {
+			s.log.Warn("读取离线失败名单失败，本轮不隔离", "err", err)
+			failures = map[string]bool{}
+		}
 
 		// 已整理 / 已忽略的条目不再出现在扫描结果里。
 		done, err := s.st.OrganizeStatuses(ctx, accountID)
@@ -340,6 +357,11 @@ func (s *Server) handleOrganizeScan(w http.ResponseWriter, r *http.Request) {
 			it := organize.Recognize(organize.Entry{
 				ID: e.ID, Name: e.Name, IsDir: e.IsDir, Size: e.Size,
 			}, cfg.MinSizeMB)
+			if reason := offlineFailureSkipReason(e.Name, failures); reason != "" {
+				it.Skip = reason
+				it.Kind = organize.KindUnknown
+				it.Reason = "对应离线任务下载失败，115 可能留下了残缺目录"
+			}
 			switch {
 			case it.Skip != "":
 				sr.Stats["skip"]++
@@ -525,6 +547,18 @@ func (s *Server) runOrganize(ctx context.Context, cfg organize.Config, rule orga
 	}
 
 	done, _ := s.st.OrganizeStatuses(ctx, accountID)
+	// 自动整理（定时巡检 / 离线完成触发）要避开失败任务的残缺残留；
+	// 用户在网页上亲手勾选的条目（want 非空）不受限制 —— 万一他确认过目录
+	// 其实是好的，得留一条能强制搬进去的路。
+	failures := map[string]bool{}
+	if len(want) == 0 {
+		var err error
+		failures, err = s.st.RecentOfflineFailures(ctx, accountID, store.OfflineFailureTTL)
+		if err != nil {
+			s.log.Warn("读取离线失败名单失败，本轮不隔离", "err", err)
+			failures = map[string]bool{}
+		}
+	}
 	cache := newDirCache(mgr)
 	libs := map[int64]store.Library{}
 	touched := map[int64]bool{}
@@ -536,6 +570,20 @@ func (s *Server) runOrganize(ctx context.Context, cfg organize.Config, rule orga
 		}
 		if len(want) == 0 {
 			if st, ok := done[e.ID]; ok && store.OrganizeDone(st) {
+				continue
+			}
+			// 失败任务留下的目录往往「名字像正片、体积也不小」——115 会先
+			// 把目录骨架和部分分片建出来才报失败。光靠体积门槛挡不住，
+			// 必须按任务名隔离，否则它会被搬进媒体库、同步出一堆 .strm。
+			if reason := offlineFailureSkipReason(e.Name, failures); reason != "" {
+				_ = s.st.UpsertOrganizeRecord(ctx, store.OrganizeRecord{
+					AccountID: accountID, FileID: e.ID, Name: e.Name,
+					IsDir: e.IsDir, Size: e.Size,
+					Status: store.OrganizeSkipped, Message: reason,
+					Reason: "对应离线任务下载失败",
+				})
+				s.log.Info("跳过离线下载失败的残留", "name", e.Name)
+				res.Skipped++
 				continue
 			}
 		}

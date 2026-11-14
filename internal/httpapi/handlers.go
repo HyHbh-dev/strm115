@@ -490,6 +490,9 @@ func (s *Server) syncOptions(ctx context.Context, lib store.Library, req syncReq
 		// 默认去重：网盘里同一部片常有多个副本，全写出来 Emby 就是几条同名空白条目
 		Dedupe:  s.settingBool(ctx, "sync_dedupe", true),
 		Force:   req.Force,
+		// 失败离线任务会在 BDMV/STREAM 里留下几 KB 的残片，不给它们写 .strm。
+		// 出问题时可以用 sync_skip_tiny=0 关掉（比如确实要收录很小的样片）。
+		SkipTiny: s.settingBool(ctx, "sync_skip_tiny", true),
 		Trigger: trigger,
 	}, nil
 }

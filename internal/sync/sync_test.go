@@ -360,3 +360,97 @@ func TestUnderAnyRoot(t *testing.T) {
 		}
 	}
 }
+
+// TestSkipTinyFragments 离线下载失败后 115 会留下 BDMV/STREAM 下的残缺分片，
+// 它们有视频扩展名、有 pickcode，体积门槛默认又是 0 —— 不给它们写 .strm。
+func TestSkipTinyFragments(t *testing.T) {
+	svc, st, lib, fp, media := setup(t)
+	ctx := context.Background()
+	// 换成真实量级的体积：12KB / 30KB 的残片 + 一个正常 4GB 正片。
+	fp.tree["root"] = []pan.Entry{
+		mkfile("tiny1", "00009.m2ts", 12*1024),
+		mkfile("tiny2", "00002.m2ts", 30*1024),
+		mkfile("good", "奥德赛 (2026).mkv", 4<<30),
+	}
+
+	job, err := svc.Start(lib, Options{
+		Domain: "http://nas:6086", KeepExt: true, DeleteStale: true, SkipTiny: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitJob(t, job)
+	if p := job.Snapshot(); p.Phase != "done" {
+		t.Fatalf("同步未成功: %+v", p)
+	}
+	for _, name := range []string{"00009.strm", "00002.strm"} {
+		if _, err := os.Stat(filepath.Join(media, name)); !os.IsNotExist(err) {
+			t.Errorf("残缺分片不该生成 %s", name)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(media, "奥德赛 (2026).strm")); err != nil {
+		t.Errorf("正常正片应保留 .strm: %v", err)
+	}
+	if n, _ := st.CountFiles(ctx, lib.ID); n != 1 {
+		t.Errorf("台账应只剩 1 条正片，实际 %d", n)
+	}
+
+	// 关掉开关后行为与原来一致：小文件照样写（夹具能自证不是别的原因跳过的）。
+	svc2, st2, lib2, fp2, media2 := setup(t)
+	fp2.tree["root"] = []pan.Entry{mkfile("tiny1", "00009.m2ts", 12*1024)}
+	job2, _ := svc2.Start(lib2, Options{Domain: "http://nas:6086", KeepExt: true, DeleteStale: true})
+	waitJob(t, job2)
+	if _, err := os.Stat(filepath.Join(media2, "00009.strm")); err != nil {
+		t.Errorf("SkipTiny 关闭时应照常写 .strm: %v", err)
+	}
+	if n, _ := st2.CountFiles(ctx, lib2.ID); n != 1 {
+		t.Errorf("SkipTiny 关闭时台账应有 1 条，实际 %d", n)
+	}
+}
+
+// TestSkipBDMVFragments 蓝光原盘的 STREAM 分片即使有好几 MB 也不该各写一条
+// .strm —— 离线失败时 115 留下的正是这种「目录名像正片、分片大小不一」的骨架。
+func TestSkipBDMVFragments(t *testing.T) {
+	svc, st, lib, fp, media := setup(t)
+	ctx := context.Background()
+	fp.tree["root"] = []pan.Entry{
+		{ID: "d1", Name: "拯救大兵瑞恩 (1998)", IsDir: true},
+		mkfile("good", "奥德赛 (2026).mkv", 4<<30),
+	}
+	fp.tree["d1"] = []pan.Entry{
+		{ID: "d2", Name: "BDMV", IsDir: true},
+	}
+	fp.tree["d2"] = []pan.Entry{
+		{ID: "d3", Name: "STREAM", IsDir: true},
+	}
+	fp.tree["d3"] = []pan.Entry{
+		mkfile("b1", "00009.m2ts", 12*1024),
+		mkfile("b2", "00135.m2ts", 11<<20), // 比 1 MB 大，只能靠路径判据
+		mkfile("b3", "00001.M2TS", 8<<20), // 大写扩展名
+	}
+
+	job, err := svc.Start(lib, Options{Domain: "http://nas:6086", KeepExt: true, DeleteStale: true, SkipTiny: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitJob(t, job)
+	if p := job.Snapshot(); p.Phase != "done" {
+		t.Fatalf("同步未成功: %+v", p)
+	}
+	for _, name := range []string{"00009.strm", "00135.strm", "00001.strm"} {
+		matches, _ := filepath.Glob(filepath.Join(media, "拯救大兵瑞恩 (1998)", "BDMV", "STREAM", name))
+		if len(matches) > 0 {
+			t.Errorf("BDMV 分片不该生成 %s", name)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(media, "奥德赛 (2026).strm")); err != nil {
+		t.Errorf("正常正片应保留 .strm: %v", err)
+	}
+	if n, _ := st.CountFiles(ctx, lib.ID); n != 1 {
+		t.Errorf("台账应只剩 1 条正片，实际 %d", n)
+	}
+	// 普通目录下的 m2ts 不受影响（不是蓝光骨架）。
+	if isBDMVFragment("纪录片", "片段.m2ts") {
+		t.Error("普通目录的 m2ts 被误判成 BDMV 分片")
+	}
+}

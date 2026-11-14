@@ -25,6 +25,34 @@ import (
 	"strm115/internal/strm"
 )
 
+// minVideoBytes 是「一个视频文件至少得有多大」的物理下限。
+//
+// 离线下载失败时 115 常常已经把目录骨架和部分分片建好了（BDMV/STREAM 下
+// 12KB、30KB 的 m2ts 就是这么来的）。这些残片有 pickcode、有视频扩展名，
+// 体积门槛 MinSize 默认又是 0，于是同步老老实实给每个碎片写一条 .strm，
+// Emby 里就多出一堆「点开转圈」的条目。
+//
+// 真正的正片不可能小于 1 MB。这个下限和用户可调的 MinSize 独立：那个是
+// 「样片/花絮别收」的质量门槛，这个是「文件根本不完整」的硬判据。
+const minVideoBytes int64 = 1 << 20
+
+// isBDMVFragment 判断是不是蓝光原盘目录里的 m2ts 分片。
+//
+// 这种结构用 .strm 单条播放没有意义（Emby 会把 STREAM 下每片当成一部电影），
+// 而且离线下载失败时 115 特别爱留下这个目录骨架：目录名像正片、分片有几 MB，
+// 体积门槛不一定拦得住。按路径判定比按体积更准，也不会误伤普通视频。
+func isBDMVFragment(rel, name string) bool {
+	low := strings.ToLower(rel)
+	if !strings.Contains(low, "bdmv") || !strings.Contains(low, "stream") {
+		return false
+	}
+	switch strings.ToLower(path.Ext(name)) {
+	case ".m2ts", ".mts", ".ssif":
+		return true
+	}
+	return false
+}
+
 // Options 是一次同步的运行参数。
 type Options struct {
 	Domain      string // 播放域名，如 http://192.168.1.10:6086
@@ -44,6 +72,12 @@ type Options struct {
 	// 全量会把每个文件的 mtime 刷新，Emby 因此会整库重扫——
 	// 换域名、改命名规则之后要的就是这个效果。
 	Force bool
+	// SkipTiny 跳过「有名字有 pickcode，但体积明显不完整」的小视频文件。
+	//
+	// 默认由 HTTP 层按设置开启。直接构造 Options 的调用方（尤其是单测夹具）
+	// 不打开就完全不受影响 —— 夹具里的体积是 250/300 这种模拟值，硬判据会
+	// 把它们全砍掉，测的就不是原来那件事了。
+	SkipTiny bool
 	// Trigger 是这轮同步的来源，只用于流水账展示（full / incremental / auto）。
 	Trigger string
 }
@@ -467,6 +501,19 @@ func (s *Service) scanSource(ctx context.Context, j *Job, lib store.Library, src
 					continue
 				}
 				if opt.MinSize > 0 && e.Size > 0 && e.Size < opt.MinSize {
+					continue
+				}
+				// 残缺分片：115 离线失败留下的「有名字有 pickcode 但没内容」的文件。
+				// Size==0 表示网盘没给体积，不能当成 0 字节误杀（老接口常见），
+				// 只有明确报了「小于 1 MB」才跳。
+				// BDMV/STREAM 下的 m2ts 是蓝光原盘的分片，本来就不该各写一条
+				// .strm（Emby 会当成几十部独立影片）；离线失败时 115 最爱留下
+				// 这种目录骨架，而且其中几片可能有好几 MB，光靠体积挡不住。
+				if (opt.SkipTiny && e.Size > 0 && e.Size < minVideoBytes) ||
+					isBDMVFragment(f.rel, e.Name) {
+					s.log.Info("跳过残缺的小视频文件",
+						"name", e.Name, "size", e.Size, "dir", f.rel)
+					j.update(func(p *Progress) { p.Skipped++ })
 					continue
 				}
 				if e.PickCode == "" {

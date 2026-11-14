@@ -301,6 +301,18 @@ func (s *Store) migrate() error {
 			created_at TEXT NOT NULL
 		)`,
 		`CREATE INDEX IF NOT EXISTS idx_notifications_created ON notifications(created_at DESC)`,
+		// 离线下载失败后 115 会留下残缺目录，整理器不认识它就会当正片搬进库。
+		// 记下失败任务名，扫描时按归一化名字隔离，见 offline_failure.go。
+		`CREATE TABLE IF NOT EXISTS offline_failures (
+			id         INTEGER PRIMARY KEY AUTOINCREMENT,
+			account_id INTEGER NOT NULL,
+			name       TEXT NOT NULL,
+			norm_name  TEXT NOT NULL,
+			dir_id     TEXT NOT NULL DEFAULT '',
+			reason     TEXT NOT NULL DEFAULT '',
+			created_at TEXT NOT NULL
+		)`,
+		`CREATE INDEX IF NOT EXISTS idx_offline_failures_norm ON offline_failures(account_id, norm_name)`,
 	}
 	for _, q := range stmts {
 		if _, err := s.db.Exec(q); err != nil {

@@ -27,6 +27,10 @@ func (s *Server) onOfflineDone(ev offline.Event) {
 
 	switch ev.Task.Status {
 	case pan.OfflineDone:
+		// 同一个资源重试成功：解除拦截，别让一次失败把它永久挡在库外。
+		if err := s.st.ClearOfflineFailure(ctx, ev.AccountID, name); err != nil {
+			s.log.Warn("清除离线失败记录失败", "name", name, "err", err)
+		}
 		body := name
 		if ev.Task.Size > 0 {
 			body += " · " + humanSize(ev.Task.Size)
@@ -55,8 +59,24 @@ func (s *Server) onOfflineDone(ev offline.Event) {
 		s.pushEvent("offline_ok", notify.KindIngest, "✓ 离线下载完成", body)
 
 	case pan.OfflineFailed:
+		// 115 离线失败常常「目录已经建好、文件没下完」就报 -1。这些残缺
+		// 目录还留在转存目录里，下一轮定时巡检或「另一条任务下完」触发的
+		// 整理会把它当正片搬进媒体库 —— 也就是「下载失败也会入库」。
+		//
+		// 记下任务名，整理扫描时按归一化名字跳过；用户重试成功后会在
+		// OfflineDone 分支里自动解除，24 小时后也会自然过期。
+		if err := s.st.AddOfflineFailure(ctx, ev.AccountID, name, ev.DirID, "链接失效或没有可用节点"); err != nil {
+			s.log.Warn("登记离线失败记录失败", "name", name, "err", err)
+		}
+		// 订阅提交的任务常常用「片名 S01E01-E03」当 label，115 建目录时
+		// 用哪个名字不一定，两个都记一份才不会漏。
+		if ev.Label != "" && ev.Label != name {
+			if err := s.st.AddOfflineFailure(ctx, ev.AccountID, ev.Label, ev.DirID, "链接失效或没有可用节点"); err != nil {
+				s.log.Warn("登记离线失败记录失败", "name", ev.Label, "err", err)
+			}
+		}
 		s.pushEvent("offline_fail", notify.KindSystem, "✕ 离线下载失败",
-			name+"\n链接失效或没有可用节点")
+			name+"\n链接失效或没有可用节点。网盘里若有残留的残缺文件，已阻止它们入库")
 	}
 }
 

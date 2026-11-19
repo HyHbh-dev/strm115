@@ -24,6 +24,8 @@ var commands = []BotCommand{
 	{Command: "search", Description: "按片名搜：/search 沙丘2"},
 	{Command: "name", Description: "查 TMDB 英文名：/name 沙丘2"},
 	{Command: "id", Description: "查看这个会话的 Chat ID"},
+	{Command: "login", Description: "账号登录失效时，要一张登录二维码"},
+	{Command: "cookie", Description: "夸克网页 Cookie：扫码，或直接把 Cookie 贴给我"},
 }
 
 // onMessage 处理一条普通消息。
@@ -40,7 +42,7 @@ func (b *Bot) onMessage(ctx context.Context, a *api, msg *Message) {
 	}
 
 	if cmd, arg, ok := parseCommand(text); ok {
-		b.onCommand(ctx, a, chat, cmd, arg)
+		b.onCommand(ctx, a, chat, msg.MessageID, cmd, arg)
 		return
 	}
 	b.route(ctx, a, chat, text)
@@ -74,7 +76,7 @@ func (b *Bot) route(ctx context.Context, a *api, chat int64, text string) {
 }
 
 // onCommand 处理 / 开头的命令。
-func (b *Bot) onCommand(ctx context.Context, a *api, chat int64, cmd, arg string) {
+func (b *Bot) onCommand(ctx context.Context, a *api, chat, msgID int64, cmd, arg string) {
 	switch cmd {
 	case "start":
 		// deep link：点正文里的片名 / 种子名会给 bot 发 /start tN 或 /start pN。
@@ -112,6 +114,10 @@ func (b *Bot) onCommand(ctx context.Context, a *api, chat int64, cmd, arg string
 		b.doSearch(ctx, a, chat, q)
 	case "name", "n":
 		b.doNameLookup(ctx, a, chat, arg)
+	case "login", "qr":
+		b.doLoginQR(ctx, a, chat, arg)
+	case "cookie", "c":
+		b.doCookie(ctx, a, chat, msgID, arg)
 	default:
 		b.reply(ctx, a, chat, "不认识这个命令。发 <code>/help</code> 看看支持什么。")
 	}
@@ -134,7 +140,9 @@ func helpText() string {
 		"电影直接订；剧集先选「从哪一集开始」，再按 TMDB 播出日生成你的追更日历，\n" +
 		"到播出日自动搜资源，没搜到的集每天重试一次。\n\n" +
 		"<b>命令</b>\n" +
-		"/search 片名 · /name 片名（查 TMDB 英文名）· /id · /help"
+		"/search 片名 · /name 片名（查 TMDB 英文名）· /id · /help\n" +
+		"/login 账号掉登录时取一张登录二维码\n" +
+		"/cookie 夸克网页 Cookie：不带参数发一张扫码，带 Cookie 就直接保存"
 }
 
 // doNameLookup 只查 TMDB 的英文名：不搜资源、不弹候选、不入库。

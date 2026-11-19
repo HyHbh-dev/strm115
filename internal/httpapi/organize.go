@@ -727,6 +727,12 @@ func (s *Server) runOrganizeRules(ctx context.Context, cfg organize.Config, rule
 		if err != nil {
 			res.Failed++
 			res.Errors = append(res.Errors, "规则「"+rule.Label()+"」："+err.Error())
+			// 规则级错误以前只留在 res.Errors 里：通知只报「失败 1」，
+			// 台账也只有「条目级」的记录，于是日志、页面、推送三处都看不到原因。
+			// 「115 登录超时」这类错误就是这么被藏了三天。
+			s.log.Warn("整理规则执行失败",
+				"rule", rule.Label(), "account", rule.AccountID,
+				"source", rule.SourceCID, "err", err)
 		}
 	}
 
@@ -737,9 +743,43 @@ func (s *Server) runOrganizeRules(ctx context.Context, cfg organize.Config, rule
 	// 否则点了「开始整理」、页面显示成功、手机一声不响，用户没法判断到底是
 	// 跑过了没东西可搬，还是根本没跑起来 —— 这个疑问只能靠翻日志才能自证。
 	if title, line, ok := organizeNotice(res, notifyAlways); ok {
-		s.pushEvent("organize_ok", notify.KindOrganize, title, line)
+		// 手动点的那一轮永远回；自动巡检把「一字不差的失败」压住，免得刷屏。
+		if !notifyAlways && !s.organizeNoticeAllowed(res) {
+			s.log.Debug("同一失败原因刚推送过，这一轮不再推", "errors", res.Errors)
+		} else {
+			s.pushEvent("organize_ok", notify.KindOrganize, title, line)
+		}
 	}
 	return res, nil
+}
+
+// organizeNoticeInterval 是同一条失败原因重新推送的最小间隔。
+//
+// 定时巡检每 5 分钟一轮：一条规则因为「账号要重新登录」失败时，每轮的结果
+// 一字不差，手机上就是每 5 分钟响一次、连响一整天。第一次必须立刻看到，
+// 之后压住；但只要换成别的原因、或者开始搬动了，照样推。
+const organizeNoticeInterval = time.Hour
+
+// organizeNoticeAllowed 判断这一轮要不要推，并记下失败指纹。
+//
+// 只压「一点东西都没搬、且失败原因完全相同」的轮次：真正入库了东西的
+// 轮次用户永远想看到。
+func (s *Server) organizeNoticeAllowed(res organizeRunResult) bool {
+	if res.Moved > 0 || len(res.Errors) == 0 {
+		return true
+	}
+	key := strings.Join(res.Errors, " | ")
+	now := time.Now()
+	s.orgNoticeMu.Lock()
+	defer s.orgNoticeMu.Unlock()
+	if s.orgNoticeLast == nil {
+		s.orgNoticeLast = map[string]time.Time{}
+	}
+	if last, ok := s.orgNoticeLast[key]; ok && now.Sub(last) < organizeNoticeInterval {
+		return false
+	}
+	s.orgNoticeLast[key] = now
+	return true
 }
 
 // organizeNotice 生成「整理完成」那条推送的标题与正文。
@@ -760,6 +800,15 @@ func organizeNotice(res organizeRunResult, always bool) (title, line string, ok 
 			line = "待整理目录里是空的，没有可搬的东西"
 		}
 	}
+	// 失败必须带上原因。以前只有「失败 1」，用户既不知道是哪个账号，
+	// 也不知道该做什么 —— 而规则级错误（账号要重新登录、目录没了）
+	// 根本不进整理台账，这条正文是手机上唯一能看到原因的地方。
+	if res.Failed > 0 && len(res.Errors) > 0 {
+		line += "\n" + clipNotice(res.Errors[0], 120)
+		if len(res.Errors) > 1 {
+			line += fmt.Sprintf("（另有 %d 条失败）", len(res.Errors)-1)
+		}
+	}
 	if len(res.Names) > 0 {
 		// 只报前三部：手机上一眼看得到的是片名，不是统计数字。
 		shown := res.Names
@@ -775,6 +824,17 @@ func organizeNotice(res organizeRunResult, always bool) (title, line string, ok 
 		line += " · 已同步 " + strings.Join(res.Synced, "、")
 	}
 	return title, line, true
+}
+
+// clipNotice 把一段错误压成一行、限定长度：推送正文里放整段 err
+// 只会把「失败 2」这三个字淹掉，用户要的是「为什么失败」。
+func clipNotice(s string, max int) string {
+	s = strings.ReplaceAll(strings.TrimSpace(s), "\n", " ")
+	r := []rune(s)
+	if len(r) <= max {
+		return s
+	}
+	return string(r[:max]) + "…"
 }
 
 // handleOrganizeRun 真正移动文件。

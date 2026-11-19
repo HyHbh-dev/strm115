@@ -2,6 +2,7 @@ package pan
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
 	"sync"
 	"sync/atomic"
@@ -20,8 +21,16 @@ type Options struct {
 	// RateLimitBackoff 风控前兆（比如偶发一次「操作频繁」）的额外退避。
 	RateLimitBackoff time.Duration
 	Logf             func(string, ...any)
-	now              func() time.Time
-	sleep            func(context.Context, time.Duration) error
+	// OnAuth 在驱动报「登录态失效」（ErrAuth）时被调一次。
+	//
+	// 为什么要单独一个钩子：这类错误在业务层的表现千奇百怪 —— 整理报「失败 1」、
+	// 同步报「同步失败」、播放 302 不出来 —— 但真正的病因只有一个：要去重新登录。
+	// 在这里统一上报，上层才能把「该扫码了」变成一条带二维码的推送。
+	//
+	// 会在发请求的 goroutine 里同步调用，实现方自己保证快速返回（重活丢 goroutine）。
+	OnAuth func(accountID int64, err error)
+	now    func() time.Time
+	sleep  func(context.Context, time.Duration) error
 }
 
 func (o *Options) fill() {
@@ -38,7 +47,10 @@ func (o *Options) fill() {
 		o.RateLimitBackoff = 30 * time.Second
 	}
 	if o.Logf == nil {
-		o.Logf = func(f string, a ...any) { slog.Warn(f, a...) }
+		// 必须自己 Sprintf：直接把格式化串当 msg 交给 slog，输出的就是
+		// `msg="[pan] 熔断 %s：%s 内不再请求该账号" 列目录=30s` ——
+		// 占位符没被替换，出了事根本看不出是哪个操作、冷却多久。
+		o.Logf = func(f string, a ...any) { slog.Warn(fmt.Sprintf(f, a...)) }
 	}
 	if o.now == nil {
 		o.now = time.Now
@@ -106,11 +118,29 @@ type Manager struct {
 	lastErr   string
 	lastAt    time.Time
 	stat      Stats
+	// onAuth 归 mu 保护：Pool 可能在 Manager 建好之后才装上钩子
+	// （装配顺序是 pool → server，钩子只有 server 才有）。
+	onAuth func(accountID int64, err error)
 }
 
 func NewManager(drv Driver, acct Account, opt Options) *Manager {
 	opt.fill()
-	return &Manager{drv: drv, acct: acct, opt: opt, sem: make(chan struct{}, 1)}
+	return &Manager{drv: drv, acct: acct, opt: opt, sem: make(chan struct{}, 1), onAuth: opt.OnAuth}
+}
+
+// SetOnAuth 装/换「登录失效」回调。nil 表示不关心。
+func (m *Manager) SetOnAuth(fn func(accountID int64, err error)) {
+	m.mu.Lock()
+	m.onAuth = fn
+	m.mu.Unlock()
+}
+
+// authHook 取当前回调。必须在锁外调用它：回调里可能又走 Manager 的方法，
+// 持锁调用就是自己等自己。
+func (m *Manager) authHook() func(accountID int64, err error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.onAuth
 }
 
 func (m *Manager) Account() Account { return m.acct }
@@ -251,7 +281,13 @@ func call[T any](ctx context.Context, m *Manager, op string, fn func(context.Con
 		m.note(kind, err)
 
 		switch kind {
-		case ErrAuth, ErrNotFound, ErrUnsupported, ErrRejected:
+		case ErrAuth:
+			// 登录态失效：重试没有意义，但必须让上层知道「要去重新登录了」。
+			if fn := m.authHook(); fn != nil {
+				fn(m.acct.ID, err)
+			}
+			return zero, err
+		case ErrNotFound, ErrUnsupported, ErrRejected:
 			return zero, err // 重试无意义
 		case ErrRisk:
 			// 立刻熔断：紧接着重试只会让风控窗口变长

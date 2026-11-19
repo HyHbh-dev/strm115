@@ -131,7 +131,14 @@ func (s *Server) botDeps() tgbot.Deps {
 			_ = s.st.SetSetting(ctx, settingTGBotOffset, strconv.FormatInt(n, 10))
 		},
 		State: s.botState,
-		Log:   s.log,
+		// 账号掉登录时，手机上能自己再要一张码：推送只有 3 分钟寿命，
+		// 没有这个入口，人没守着手机就只能回电脑前开网页。
+		LoginQR: s.loginQRShots,
+		// 夸克网页 Cookie 单独一条：它和 TV token 不是一回事，
+		// 混着发用户会扫错码（扫了 TV 码，转存照样报 Cookie 失效）。
+		LoginCookieQR:  s.loginCookieShots,
+		SetQuarkCookie: s.setQuarkCookieFromBot,
+		Log:            s.log,
 	}
 }
 

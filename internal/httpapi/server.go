@@ -16,8 +16,8 @@ import (
 
 	"strm115/internal/calendar"
 	"strm115/internal/config"
-	"strm115/internal/embygw"
 	"strm115/internal/douban"
+	"strm115/internal/embygw"
 	"strm115/internal/notify"
 	"strm115/internal/offline"
 	"strm115/internal/panpool"
@@ -101,6 +101,16 @@ type Server struct {
 	// 用 TryLock：撞上了就跳过，而不是排队把 115 拖到风控。
 	organizeMu sync.Mutex
 
+	// 整理失败通知的去重表：定时巡检每 5 分钟一轮，同一个原因（比如
+	// 115 登录超时）不压住就是一整天每 5 分钟推一条。见 organizeNoticeAllowed。
+	orgNoticeMu   sync.Mutex
+	orgNoticeLast map[string]time.Time
+
+	// 登录失效的「推过一次就歇一会」与「当前等扫的那张码」。见 loginqr.go。
+	loginQRMu     sync.Mutex
+	loginQRLast   map[int64]time.Time
+	loginQRActive map[int64]string
+
 	// 播放地址自愈用：seenHosts 记录用户实际用过、且能打开的 Host。
 	// 容器里枚举网卡只有 172.x，宿主机 IP 只能从请求里学，见 netfollow.go。
 	seenMu    sync.Mutex
@@ -139,6 +149,14 @@ func New(d Deps) *Server {
 		qk:      map[string]*quarkSession{},
 		subJobs: map[int64]*subtitleJob{},
 		start:   time.Now(),
+
+		loginQRLast:   map[int64]time.Time{},
+		loginQRActive: map[int64]string{},
+	}
+	// 网盘层一旦报「登录态失效」，就把「去扫码」这条推送接上。
+	// 钩子只能在这里装：pool 先于 Server 构造，而往哪推只有 Server 知道。
+	if s.pool != nil {
+		s.pool.SetAuthHook(s.onPanAuthError)
 	}
 	// 同时播放设备上限每次起播现读设置，改完不用重启网关。
 	playback.Default.SetLimitFunc(func() int {

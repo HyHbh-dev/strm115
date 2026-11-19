@@ -1061,7 +1061,7 @@ const backups = [
  * main.go / package.json。这里只显示后端真实回报的版本，不再假装能联网查更新：
  * 本项目没有发布通道，那个「下载并替换二进制」按钮以前点了只会弹个 toast。
  */
-const currentVersion = computed(() => session.version || 'v0.7.10')
+const currentVersion = computed(() => session.version || 'v0.7.13')
 /** 本版变更：每次跑 bump-version.py 时顺手改这一栏，用户能一眼看出换没换版本。 */
 const releaseNotes = [
   '新增版本号机制（VERSION + scripts/bump-version.py），每次修复递增',
@@ -1114,6 +1114,9 @@ const releaseNotes = [
    'v0.7.0：新增「同时播放设备」上限（默认 2 台），设置页可查看并释放当前播放设备',
    'v0.7.2：片源自带内嵌繁体字幕时，播放默认改用本站的简体字幕；修第三方播放器取外挂字幕 404',
    'v0.7.10：离线下载失败后，115 留下的残缺目录不再被整理进媒体库；同步跳过几 KB 的 BDMV 残片',
+  'v0.7.11：整理失败的真正原因（如 115 登录超时）现在会写日志、也进推送正文；同一原因 1 小时内不重复提醒',
+  'v0.7.12：账号掉登录时自动把登录二维码推到 TG，扫码即写回原账号（整理规则、媒体库都不用改）；新增 /login 随时补一张',
+  'v0.7.13：夸克网页 Cookie 失效也能扫码续期；新增 /cookie，可直接把 Cookie 贴给机器人保存',
   ]
 </script>
 

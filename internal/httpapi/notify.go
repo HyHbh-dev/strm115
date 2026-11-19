@@ -19,7 +19,7 @@ const (
 	// settingNotifyEventsVersion 标记「这份订阅清单是哪个版本存的」。
 	// 只用来判断要不要把新事件补进去，值本身没有业务含义。
 	settingNotifyEventsVersion = "notify_events_version"
-	notifyEventsVersion        = "2"
+	notifyEventsVersion        = "3"
 )
 
 // notifyEventLabels 事件清单。json tag 不能省：前端按 id/label 渲染勾选框，
@@ -44,6 +44,7 @@ var notifyEventLabels = []struct {
 	{"ingest", "新片入库", "刮削出新条目时推带海报的入库卡片（一次最多 3 条，其余合并）"},
 	{"subtitle_ok", "字幕补齐", "整库补字幕跑完推一条：新增、翻译、无源、失败"},
 	{"delete", "删除", "从海报墙或网盘删片时推一条（本地索引 / 网盘源文件 / Emby 条目）"},
+	{"account_expired", "账号登录失效", "网盘账号掉登录时推一条，并附一张能直接扫的登录二维码"},
 }
 
 // notifySecretPaths 是配置里不允许回传给浏览器的字段。
@@ -159,12 +160,15 @@ var notifyEventsSinceV2 = []string{
 	"offline_add", "organize_ok", "scrape_ok", "ingest", "subtitle_ok", "delete",
 }
 
+// notifyEventsSinceV3 是第三批：账号掉登录时推二维码。
+var notifyEventsSinceV3 = []string{"account_expired"}
+
 // migrateNotifyEvents 把新增事件补进「已经存过订阅」的配置。
 //
-// 不做这一步会出现一个很难自证的状况：老用户升级后，界面上十个事件里六个是
+// 不做这一步会出现一个很难自证的状况：老用户升级后，界面上十一个事件里六个是
 // 关的，而他从来没关过 —— 分不清是「升级后默认关」还是「自己手滑关了」，
-// 最后只能猜。所以按「旧清单存档」判定一次：只要 `notify_events` 存在、
-// 又没有版本标记，就认为这份清单是上一版存的，把新事件补上并打标记。
+// 最后只能猜。所以按版本号判定：清单里缺哪些「新版本才有的」事件就补哪些，
+// 补完打上新版本号。
 //
 // 例外：存的是空字符串（用户明确全关）时不补。空 = 全关，这个语义不能破坏。
 func (s *Server) migrateNotifyEvents(ctx context.Context) {
@@ -172,7 +176,8 @@ func (s *Server) migrateNotifyEvents(ctx context.Context) {
 	if !ok {
 		return // 从没配过 = 全开，新事件天然生效
 	}
-	if _, done := s.st.GetSetting(ctx, settingNotifyEventsVersion); done {
+	stored, hasVersion := s.st.GetSetting(ctx, settingNotifyEventsVersion)
+	if hasVersion && atoiSafe(stored) >= atoiSafe(notifyEventsVersion) {
 		return
 	}
 	if strings.TrimSpace(raw) == "" {
@@ -180,8 +185,21 @@ func (s *Server) migrateNotifyEvents(ctx context.Context) {
 		return
 	}
 
+	// 这份清单是哪个版本存的：没有版本标记 = 最老的 v1。
+	from := 1
+	if hasVersion {
+		from = atoiSafe(stored)
+	}
+	var since []string
+	if from < 2 {
+		since = append(since, notifyEventsSinceV2...)
+	}
+	if from < 3 {
+		since = append(since, notifyEventsSinceV3...)
+	}
+
 	seen := map[string]bool{}
-	out := make([]string, 0, len(notifyEventsSinceV2)+4)
+	out := make([]string, 0, len(since)+4)
 	for _, part := range strings.Split(raw, ",") {
 		if p := strings.TrimSpace(part); p != "" && !seen[p] {
 			seen[p] = true
@@ -189,7 +207,7 @@ func (s *Server) migrateNotifyEvents(ctx context.Context) {
 		}
 	}
 	added := 0
-	for _, id := range notifyEventsSinceV2 {
+	for _, id := range since {
 		if !seen[id] {
 			seen[id] = true
 			out = append(out, id)
@@ -448,4 +466,17 @@ func jsonSet(m map[string]any, path []string, v string) {
 		cur = next
 	}
 	cur[path[len(path)-1]] = v
+}
+
+// atoiSafe 把 "2" 这类版本号转成数字；解析不了按 0 处理（当作最老的版本，
+// 好处是「版本字段被人手改花了」时最多多补几个事件，不会漏掉新事件）。
+func atoiSafe(s string) int {
+	n := 0
+	for _, r := range strings.TrimSpace(s) {
+		if r < '0' || r > '9' {
+			return 0
+		}
+		n = n*10 + int(r-'0')
+	}
+	return n
 }

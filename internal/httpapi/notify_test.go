@@ -270,14 +270,14 @@ func TestNotifyEventLabelsJSON(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
 		t.Fatal(err)
 	}
-	if len(out.EventLabels) != 10 {
-		t.Fatalf("应有 10 个事件，实际 %d", len(out.EventLabels))
+	if len(out.EventLabels) != 11 {
+		t.Fatalf("应有 11 个事件，实际 %d", len(out.EventLabels))
 	}
 	// 顺序就是界面上勾选框的顺序，按一条片的生命周期排；少一个或顺序乱了
 	// 说明有人在中间插了事件却没想清楚它属于哪一段。
 	wantIDs := []string{
 		"offline_add", "offline_ok", "offline_fail", "organize_ok", "sync_ok",
-		"sync_fail", "scrape_ok", "ingest", "subtitle_ok", "delete",
+		"sync_fail", "scrape_ok", "ingest", "subtitle_ok", "delete", "account_expired",
 	}
 	for i, e := range out.EventLabels {
 		if e["id"] == "" || e["label"] == "" {

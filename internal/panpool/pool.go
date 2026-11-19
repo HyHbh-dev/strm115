@@ -21,10 +21,31 @@ type Pool struct {
 
 	mu sync.Mutex
 	m  map[int64]*pan.Manager
+	// onAuth 是「登录失效」回调，归 mu 保护。装配顺序是「先建 pool 再建 server」，
+	// 钩子只有 server 才有，所以它必须能在 Manager 建好之后再装上。
+	onAuth func(accountID int64, err error)
 }
 
 func New(st *store.Store, opt pan.Options) *Pool {
 	return &Pool{st: st, opt: opt, m: make(map[int64]*pan.Manager, 4)}
+}
+
+// SetAuthHook 装上「登录失效」回调，对已经建好的 Manager 也立即生效。
+//
+// 没有这一步就只能把钩子写进 Options、在建 pool 时定死 —— 而 server（唯一知道
+// 该往哪推二维码的地方）是在 pool 之后才构造的。补装比调换装配顺序安全：
+// 顺序一改，pool.Start 的落库循环、播放代理、同步服务全都得跟着挪。
+func (p *Pool) SetAuthHook(fn func(accountID int64, err error)) {
+	p.mu.Lock()
+	p.onAuth = fn
+	ms := make([]*pan.Manager, 0, len(p.m))
+	for _, m := range p.m {
+		ms = append(ms, m)
+	}
+	p.mu.Unlock()
+	for _, m := range ms {
+		m.SetOnAuth(fn)
+	}
 }
 
 // Get 返回该账号的受控客户端。调用方不要 Close 它——生命周期归 Pool。
@@ -34,6 +55,7 @@ func (p *Pool) Get(ctx context.Context, accountID int64) (*pan.Manager, error) {
 		p.mu.Unlock()
 		return m, nil
 	}
+	hook := p.onAuth
 	p.mu.Unlock()
 
 	acct, err := p.st.GetAccount(ctx, accountID)
@@ -49,7 +71,9 @@ func (p *Pool) Get(ctx context.Context, accountID int64) (*pan.Manager, error) {
 	if err != nil {
 		return nil, err
 	}
-	mgr := pan.NewManager(drv, pan.Account{ID: acct.ID, Kind: acct.Kind, Name: acct.Name}, p.opt)
+	opt := p.opt
+	opt.OnAuth = hook
+	mgr := pan.NewManager(drv, pan.Account{ID: acct.ID, Kind: acct.Kind, Name: acct.Name}, opt)
 	// 接上今天已经用掉的调用量（进程重启后不归零）。只在建 Manager 时查一次，
 	// 之后由内存计数兜着，按分钟落库。
 	mgr.SeedToday(p.today(), p.todayCalls(ctx, accountID))

@@ -65,3 +65,45 @@ func TestOrganizeNoticeAutoPushesOnFailure(t *testing.T) {
 		t.Fatal("有失败条目时自动整理应推送")
 	}
 }
+
+// 失败必须带原因：只给「失败 1」，用户既不知道是哪个账号，也不知道该做什么。
+// 规则级错误（登录超时、目录没了）不进整理台账，推送正文是手机上唯一能看到原因的地方。
+func TestOrganizeNoticeCarriesFailureReason(t *testing.T) {
+	res := organizeRunResult{
+		Failed: 1,
+		Errors: []string{"规则「115 转存」：115 登录超时，请重新登录"},
+	}
+	_, line, ok := organizeNotice(res, false)
+	if !ok {
+		t.Fatal("有失败就应该推送")
+	}
+	if !strings.Contains(line, "登录超时") {
+		t.Fatalf("正文应带上失败原因，实际 %q", line)
+	}
+}
+
+// 同一个失败原因压一小时：定时巡检每 5 分钟一轮，不压就是每 5 分钟响一次、连响一天。
+func TestOrganizeNoticeDedupesSameFailure(t *testing.T) {
+	s := &Server{}
+	res := organizeRunResult{
+		Failed: 1,
+		Errors: []string{"规则「115 转存」：115 登录超时，请重新登录"},
+	}
+	if !s.organizeNoticeAllowed(res) {
+		t.Fatal("第一次失败必须推送")
+	}
+	if s.organizeNoticeAllowed(res) {
+		t.Fatal("同一个原因的下一轮不该再推")
+	}
+	other := organizeRunResult{Failed: 1, Errors: []string{"规则「夸克转存」：目录不存在"}}
+	if !s.organizeNoticeAllowed(other) {
+		t.Fatal("换了失败原因应该重新推送")
+	}
+	moved := organizeRunResult{
+		Moved:  1,
+		Errors: []string{"规则「115 转存」：115 登录超时，请重新登录"},
+	}
+	if !s.organizeNoticeAllowed(moved) {
+		t.Fatal("真的搬动了东西的轮次必须推送")
+	}
+}

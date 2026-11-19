@@ -73,6 +73,17 @@ type SubscribeResult struct {
 	Already       bool
 }
 
+// LoginQRShot 是一张可以直接发给用户的登录二维码。
+type LoginQRShot struct {
+	// Account 是账号名，用来在图片说明里写清楚「这张码是给谁的」。
+	Account string
+	Kind    string // 115 / 夸克，给人看的网盘名
+	// File 是本地图片路径（PNG / JPEG）。bot 只读一次，清理由实现方负责。
+	File string
+	// Caption 是图片说明（HTML）。
+	Caption string
+}
+
 // Ingest 是一次「入库」的结果，用来拼回复里的入库信息。
 type Ingest struct {
 	Title   string   // 片名 / 任务名
@@ -132,6 +143,21 @@ type Deps struct {
 
 	// State 把「机器人现在什么状态」写给界面看（Token 错了、被 webhook 占了…）。
 	State func(ctx context.Context, msg string)
+
+	// LoginQR 现申请一张登录二维码，直接回在这个会话里。
+	//
+	// 为什么要它：账号登录失效时程序会往通知频道推一张码，但「三分钟有效」
+	// 意味着人稍一走神就过期了。手机上能自己再要一张，这条链路才算闭环。
+	// arg 是可选过滤（115 / 夸克 / 账号名），空表示所有账号。
+	// 返回的文件由实现方负责清理，bot 只读一次。
+	LoginQR func(ctx context.Context, arg string) ([]LoginQRShot, error)
+
+	// LoginCookieQR 同上，但申请的是「夸克网页 Cookie」的码（夸克有两套凭证，
+	// TV token 管播放、网页 Cookie 管转存，扫错了等于白扫）。
+	LoginCookieQR func(ctx context.Context, arg string) ([]LoginQRShot, error)
+	// SetQuarkCookie 把用户直接贴过来的 Cookie 字符串校验后写进账号。
+	// 返回一句给人看的回执；校验失败要返回带原因的 error。
+	SetQuarkCookie func(ctx context.Context, cookie string) (string, error)
 
 	Log *slog.Logger
 	Now func() time.Time

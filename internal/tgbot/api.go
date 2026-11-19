@@ -11,8 +11,12 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"mime/multipart"
 	"net/http"
 	"net/url"
+	"os"
+	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -186,4 +190,69 @@ func cut(s string, n int) string {
 		return s
 	}
 	return string(r[:n]) + "…"
+}
+
+// sendPhoto 把本地图片作为 multipart 上传到 sendPhoto。
+//
+// 为什么不是给 Telegram 一个 URL：二维码是刚生成在容器 /tmp 里的文件，
+// 没有公网地址；就算放出去，也没必要为了扫一次码开一个静态目录。
+// 上传比发文本慢，所以超时单独放宽（上传大图常见 10 秒以上）。
+func (a *api) sendPhoto(ctx context.Context, chatID int64, path, caption string) error {
+	f, err := os.Open(path)
+	if err != nil {
+		return fmt.Errorf("读不到二维码图片")
+	}
+	defer f.Close()
+
+	var buf bytes.Buffer
+	w := multipart.NewWriter(&buf)
+	_ = w.WriteField("chat_id", strconv.FormatInt(chatID, 10))
+	_ = w.WriteField("parse_mode", "HTML")
+	_ = w.WriteField("caption", cut(caption, 1000))
+	part, err := w.CreateFormFile("photo", filepath.Base(path))
+	if err != nil {
+		return fmt.Errorf("组装上传失败")
+	}
+	if _, err := io.Copy(part, f); err != nil {
+		return fmt.Errorf("读二维码图片失败")
+	}
+	if err := w.Close(); err != nil {
+		return fmt.Errorf("组装上传失败")
+	}
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, a.base+"/sendPhoto", &buf)
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", w.FormDataContentType())
+
+	res, err := a.hc.Do(req)
+	if err != nil {
+		return err
+	}
+	defer res.Body.Close()
+	raw, _ := io.ReadAll(io.LimitReader(res.Body, 1<<20))
+	var env struct {
+		OK          bool   `json:"ok"`
+		ErrorCode   int    `json:"error_code"`
+		Description string `json:"description"`
+	}
+	if err := json.Unmarshal(raw, &env); err != nil {
+		return &apiError{Status: res.StatusCode, Description: "返回的不是 JSON: " + cut(string(raw), 120)}
+	}
+	if !env.OK {
+		return &apiError{Status: res.StatusCode, Code: env.ErrorCode, Description: env.Description}
+	}
+	return nil
+}
+
+// deleteMessage 删掉一条消息（这里用来把「用户刚贴的 Cookie」从聊天记录里抹掉）。
+//
+// 删不掉很常见（消息太旧、bot 不是管理员），调用方一律当「顺手清理」处理：
+// 凭证已经落库了，不能因为删不掉就让用户以为没生效。
+func (a *api) deleteMessage(ctx context.Context, chatID, msgID int64) error {
+	return a.call(ctx, "deleteMessage", map[string]any{
+		"chat_id":    chatID,
+		"message_id": msgID,
+	}, nil)
 }

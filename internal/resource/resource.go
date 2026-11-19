@@ -94,6 +94,10 @@ type Result struct {
 	// Filtered 是被当成广告/垃圾跳过的条数。前端据此提示「已过滤 N 条广告」，
 	// 免得用户以为站点漏结果。
 	Filtered int `json:"filtered,omitempty"`
+	// NotVideo 是被判成「不是影视」而跳过的条数（同名游戏、软件包）。
+	// 单独计数是因为它和广告不是一回事：用户看到「过滤了 3 条非影视资源」
+	// 能明白为什么某个种子站少了几条，而不是怀疑搜索坏了。
+	NotVideo int `json:"not_video,omitempty"`
 }
 
 // Options 是一次搜索的参数。为零值时用默认值。
@@ -468,6 +472,9 @@ func (s *Service) Search(ctx context.Context, opt Options) (*Result, error) {
 	// 广告/垃圾先剔掉：种子站和公开频道里混着大量「加微信」「最新网址」
 	// 这类条目，体积往往只有几十 MB。它们不但占位置，还会被用户当成资源点开。
 	items, filtered := dropAds(items)
+	// 再剔非影视：同名游戏会跟着剧集一起被搜出来（《最后生还者》尤其典型），
+	// 这些条目在这个项目里没有任何用处 —— 转存不进媒体库，也没法 302 播放。
+	items, notVideo := dropNonVideo(items)
 	// 中文名和英文名都算相关性：TG 频道现在两种词都搜，
 	// 只按中文打分会把英文标题的结果全压到列表底部。
 	sortItems(items, q, siteQ, channelQ)
@@ -493,6 +500,7 @@ func (s *Service) Search(ctx context.Context, opt Options) (*Result, error) {
 		Items: items, Sources: status, Query: q, SiteQuery: siteQ,
 		ChannelQuery: channelQ, TookMS: time.Since(started).Milliseconds(),
 		Cached: allCached, Filtered: filtered,
+		NotVideo: notVideo,
 	}
 	if len(items) == 0 {
 		if err := allFailed(status); err != nil {
@@ -773,6 +781,69 @@ func isAd(it Item) bool {
 	}
 	low := strings.ToLower(it.Title)
 	for _, w := range adWords {
+		if strings.Contains(low, w) {
+			return true
+		}
+	}
+	return false
+}
+
+// nonVideoCategories 是源自己标在条目上的分类，明显不属于影视的那几类。
+//
+// 只有海盗湾这类会给出分类的源才有值（tpbCategory 把 4xx 映射成「游戏」），
+// 其余源和 TG 帖子一律为空 —— 所以这条和下面的标题词表是互补的：
+// 有分类就信分类，没分类才看标题。
+var nonVideoCategories = map[string]bool{
+	"游戏": true, "games": true, "game": true,
+	"软件": true, "software": true, "applications": true,
+}
+
+// gameTitleWords 是「出现在标题里就基本能确定是游戏」的词。
+//
+// 为什么不用「REPACK」：影视发布名里的 REPACK 是「重新压制版」的合法标记
+// （Movie.2023.1080p.BluRay.x264-REPACK），拿它判游戏会把正经片源杀掉。
+// 为什么不用裸的「游戏」：《鱿鱼游戏》《游戏人生》这类片名本身就带这两个字，
+// 搜它们时整页结果都会被误杀。所以只收打包组名、盗版游戏的固定说法，
+// 以及「【游戏】」这种发帖惯例 —— 这些词在影视标题里几乎不会出现。
+var gameTitleWords = []string{
+	// 游戏打包组 / 破解组：这些名字在影视圈不存在
+	"fitgirl", "dodi", "elamigos",
+	"-codex", "-plaza", "-skidrow", "-tenoke", "-rune", "-empress",
+	// 盗版游戏的固定说法
+	"免安装", "绿色版", "硬盘版", "游戏本体", "游戏下载", "pc游戏", "单机游戏",
+	// 平台标记：影视标题不会写「PC 版」「Steam 版」，只有游戏帖这么发
+	"pc版", "steam版", "gog版", "ps5版", "ps4版", "switch版",
+	// 公开频道的发帖惯例：「【游戏】片名」或「游戏名称：xxx」
+	"【游戏", "游戏名称",
+}
+
+// dropNonVideo 剔掉「明显不是影视」的条目，返回保留项和被丢弃的条数。
+//
+// 起因是个很具体的场景：在《最后生还者》剧集详情页点「找资源」，TMDB 把片名
+// 换成 The Last of Us，种子站和频道就同时搜出了同名游戏（FitGirl 打包的那种）。
+// 这个项目的搜索只服务于影视入库，游戏/软件混进来只会让人多点两次才发现不对。
+func dropNonVideo(items []Item) ([]Item, int) {
+	if len(items) == 0 {
+		return items, 0
+	}
+	out := items[:0]
+	dropped := 0
+	for _, it := range items {
+		if isNonVideo(it) {
+			dropped++
+			continue
+		}
+		out = append(out, it)
+	}
+	return out, dropped
+}
+
+func isNonVideo(it Item) bool {
+	if cat := strings.ToLower(strings.TrimSpace(it.Category)); cat != "" && nonVideoCategories[cat] {
+		return true
+	}
+	low := strings.ToLower(it.Title)
+	for _, w := range gameTitleWords {
 		if strings.Contains(low, w) {
 			return true
 		}

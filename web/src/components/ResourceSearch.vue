@@ -25,7 +25,7 @@ import { api } from '@/api/endpoints'
 import { toast } from '@/stores/toast'
 import { loadSubsIndex, subIdOf, subsVersion } from '@/stores/subscriptions'
 import { fmtSize, KIND_FILTERS, SIZE_FILTERS, useResSearch } from '@/composables/useResSearch'
-import type { ResItem } from '@/composables/useResSearch'
+import type { ResItem, ResResult } from '@/composables/useResSearch'
 import { use115Share } from '@/composables/use115Share'
 import { copyText } from '@/utils/format'
 
@@ -78,6 +78,22 @@ const pickerShown = ref(false)
 const pickerRef = ref<InstanceType<typeof TitlePicker> | null>(null)
 
 const res = useResSearch()
+
+/**
+ * 结果行末尾的「已过滤」后缀。
+ *
+ * 广告和非影视分开说：只写「过滤了 3 条」，用户不知道少的是什么。
+ * 这两个原因的意味也不同 —— 广告是垃圾清干净了，非影视（同名游戏）
+ * 是后端主动挡住的，说明这部片确实有游戏版，但这里只给影视资源。
+ */
+function filteredNote(r: ResResult | null | undefined): string {
+  if (!r) return ''
+  const parts: string[] = []
+  if (r.filtered) parts.push(`${r.filtered} 条广告`)
+  if (r.not_video) parts.push(`${r.not_video} 条非影视`)
+  return parts.length ? `（已过滤 ${parts.join(' / ')}）` : ''
+}
+
 const {
   busyKey: busy115,
   loadTarget: loadShareTarget,
@@ -394,7 +410,7 @@ function onSubscribed() {
       :desc="
           res.result.value
             ? `「${res.result.value.query}」· ${res.items.value.length} 条` +
-              (res.result.value.filtered ? `（已过滤 ${res.result.value.filtered} 条广告）` : '')
+              filteredNote(res.result.value)
             : '输入片名后回车'
         "
     >

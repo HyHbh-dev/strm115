@@ -52,9 +52,75 @@ func (f *fakeDirs) Mkdir(_ context.Context, parentID, name string) (string, erro
 	return f.add(parentID, name, true), nil
 }
 
-func (f *fakeDirs) Move(context.Context, string, ...string) (int, error) { return 0, nil }
+// detach 把一项从它现在所在的位置摘下来（Move 用）。
+func (f *fakeDirs) detach(id string) (pan.Entry, bool) {
+	for parent, items := range f.tree {
+		for i, e := range items {
+			if e.ID == id {
+				f.tree[parent] = append(items[:i:i], items[i+1:]...)
+				return e, true
+			}
+		}
+	}
+	return pan.Entry{}, false
+}
+
+func (f *fakeDirs) Move(_ context.Context, toDirID string, ids ...string) (int, error) {
+	n := 0
+	for _, id := range ids {
+		e, ok := f.detach(id)
+		if !ok {
+			continue
+		}
+		e.ParentID = toDirID
+		f.tree[toDirID] = append(f.tree[toDirID], e)
+		n++
+	}
+	return n, nil
+}
+
+func (f *fakeDirs) Rename(_ context.Context, id, name string) (int, error) {
+	for _, items := range f.tree {
+		for i := range items {
+			if items[i].ID == id {
+				items[i].Name = name
+				return 1, nil
+			}
+		}
+	}
+	return 0, nil
+}
+
+func (f *fakeDirs) Remove(_ context.Context, ids ...string) (int, error) {
+	n := 0
+	for _, id := range ids {
+		if _, ok := f.detach(id); ok {
+			n++
+		}
+		delete(f.tree, id)
+	}
+	return n, nil
+}
 
 func (f *fakeDirs) mkdirs() int { return len(f.mkdirLog) }
+
+// child 按名字找 parent 下的一项，返回条目本身。
+func (f *fakeDirs) child(parent, name string) (pan.Entry, bool) {
+	for _, e := range f.tree[parent] {
+		if e.Name == name {
+			return e, true
+		}
+	}
+	return pan.Entry{}, false
+}
+
+func (f *fakeDirs) names(parent string) []string {
+	out := make([]string, 0, len(f.tree[parent]))
+	for _, e := range f.tree[parent] {
+		out = append(out, e.Name)
+	}
+	return out
+}
 
 // 新建：不存在就建，建完记住，同名再来一次不再建。
 func TestDirCacheCreatesOnce(t *testing.T) {

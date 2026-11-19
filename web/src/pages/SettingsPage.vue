@@ -1061,7 +1061,7 @@ const backups = [
  * main.go / package.json。这里只显示后端真实回报的版本，不再假装能联网查更新：
  * 本项目没有发布通道，那个「下载并替换二进制」按钮以前点了只会弹个 toast。
  */
-const currentVersion = computed(() => session.version || 'v0.7.19')
+const currentVersion = computed(() => session.version || 'v0.7.20')
 /** 本版变更：每次跑 bump-version.py 时顺手改这一栏，用户能一眼看出换没换版本。 */
 const releaseNotes = [
   '新增版本号机制（VERSION + scripts/bump-version.py），每次修复递增',
@@ -1123,6 +1123,7 @@ const releaseNotes = [
   'v0.7.17：补字幕不再被花絮卡死（跳过 Featurettes/Specials，单条 90 秒超时）；S00Exx 与 Specials 正确归到第 0 季',
   'v0.7.18：修体积和集数把「只差大小写」的两个目录算在一起（两张卡都显示 39GB/46 集）；详情「分集」显示每集体积；特别篇不再算进集数',
   'v0.7.19：Emby 详情页标题下方显示每部 / 每集体积（新增「体积 → Emby」按钮，同步与刮削后也会自动写一次）',
+  'v0.7.20：整理时「一集一个目录」的资源会归到 剧名/Season N，不再把每集当整部剧搬成「剧名(1)」；库里已有同名剧目录则合并进去（剧名大小写不同也认作同一部）',
   ]
 </script>
 

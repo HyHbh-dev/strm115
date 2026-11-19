@@ -406,6 +406,10 @@ type dirOps interface {
 	ListAll(ctx context.Context, dirID string, pageSize int) ([]pan.Entry, error)
 	Mkdir(ctx context.Context, parentID, name string) (string, error)
 	Move(ctx context.Context, toDirID string, ids ...string) (int, error)
+	// Rename 给目录改名（整部剧目录搬进库根后改成「剧名 (年份)」）。
+	Rename(ctx context.Context, id, name string) (int, error)
+	// Remove 删目录（进回收站）。只用来清理搬空了的壳目录。
+	Remove(ctx context.Context, ids ...string) (int, error)
 }
 
 // dirCache 缓存「父目录 → 子目录名 → cid」，避免同一个目标目录反复列。
@@ -422,6 +426,9 @@ func newDirCache(mgr dirOps) *dirCache {
 }
 
 // ensure 逐级确保目录存在，返回最深一级的 cid。
+//
+// 名字按 dirKey 归一化后比对：`The Last Of Us (2023)` 与 `The Last of Us (2023)`
+// 是同一部剧的两个写法，认不出来就会各建一个目录 —— Emby 里就是两部剧。
 func (d *dirCache) ensure(ctx context.Context, root string, segs []string) (string, error) {
 	cid := root
 	for _, seg := range segs {
@@ -438,12 +445,12 @@ func (d *dirCache) ensure(ctx context.Context, root string, segs []string) (stri
 			kids = make(map[string]string, len(entries))
 			for _, e := range entries {
 				if e.IsDir {
-					kids[e.Name] = e.ID
+					kids[dirKey(e.Name)] = e.ID
 				}
 			}
 			d.kids[cid] = kids
 		}
-		if id, ok := kids[seg]; ok {
+		if id, ok := kids[dirKey(seg)]; ok {
 			cid = id
 			continue
 		}
@@ -451,10 +458,200 @@ func (d *dirCache) ensure(ctx context.Context, root string, segs []string) (stri
 		if err != nil {
 			return "", err
 		}
-		kids[seg] = id
+		kids[dirKey(seg)] = id
 		cid = id
 	}
 	return cid, nil
+}
+
+// reset 丢掉全部子目录缓存。
+//
+// 合并目录会往目标里加子目录，缓存就过期了：不丢的话后面 ensure 看不到刚并
+// 进去的 Season，会再建一个「Season 1(1)」。合并本身很少发生（只在一部剧
+// 已经有目录时），清空重列的代价可以忽略。
+func (d *dirCache) reset() { d.kids = map[string]map[string]string{} }
+
+// find 在 parent 下按名字找子目录（大小写不敏感），找不到返回 false。
+func (d *dirCache) find(ctx context.Context, parent, name string) (string, bool) {
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return "", false
+	}
+	kids, ok := d.kids[parent]
+	if !ok {
+		entries, err := d.mgr.ListAll(ctx, parent, 200)
+		if err != nil {
+			return "", false
+		}
+		kids = make(map[string]string, len(entries))
+		for _, e := range entries {
+			if e.IsDir {
+				kids[dirKey(e.Name)] = e.ID
+			}
+		}
+		d.kids[parent] = kids
+	}
+	id, ok := kids[dirKey(name)]
+	return id, ok
+}
+
+// dirKey 是目录名的比对键：大小写不敏感，首尾空白忽略。
+//
+// 不连标点一起归一化：`(2023)` 与 `2023` 是两个不同的目录名，合并它们要
+// 猜用户意图，代价比收益大。
+func dirKey(name string) string {
+	return strings.ToLower(strings.TrimSpace(name))
+}
+
+// placeDir 把「目录条目」放进媒体库，返回落位的 cid。
+//
+// 目录有两种，判断依据是里面还有没有子目录：
+//
+//  1. 单集 / 单季目录（只有文件）：把文件搬进 `剧名 (年份)/Season N`，再删掉
+//     搬空的壳。这才是「一部剧一个目录、按季分层」。以前是把整个目录搬到库根
+//     再改名成剧名，于是同一部剧的第二集因重名变成「剧名(1)」——Emby 里裂成
+//     两个条目，体积和集数还各算各的。
+//  2. 整部剧目录（有子目录，如 Season 1/Season 2、花絮）：库里已有同名剧目录
+//     就把内容并进去，同样是为了不产生「剧名(1)」；没有就搬进去再改名。
+func (s *Server) placeDir(ctx context.Context, mgr dirOps, cache *dirCache, root string, e pan.Entry, it organize.Item) (string, error) {
+	kids, err := mgr.ListAll(ctx, e.ID, 500)
+	if err != nil {
+		return "", err
+	}
+	hasSub := false
+	for _, k := range kids {
+		if k.IsDir {
+			hasSub = true
+			break
+		}
+	}
+
+	show := strings.TrimSpace(it.ShowDir)
+	if show == "" && it.Dir != "" {
+		show = strings.Split(it.Dir, "/")[0]
+	}
+
+	// 单集 / 单季目录：搬内容、删空壳。
+	if it.Kind == organize.KindSeries && it.Season > 0 && !hasSub {
+		if show == "" {
+			return "", fmt.Errorf("认不出剧名，不敢往 Season %d 里放", it.Season)
+		}
+		toCID, err := cache.ensure(ctx, root, []string{show, fmt.Sprintf("Season %d", it.Season)})
+		if err != nil {
+			return "", err
+		}
+		return toCID, s.moveDirFiles(ctx, mgr, e.ID, toCID)
+	}
+
+	// 整部剧目录：并进已有目录，或搬进库根后改名。
+	if show != "" {
+		if id, ok := cache.find(ctx, root, show); ok && id != e.ID {
+			s.log.Info("库里已有这部剧的目录，改为合并", "dir", e.Name, "into", show)
+			if err := s.mergeInto(ctx, mgr, e.ID, id, 2); err != nil {
+				return id, err
+			}
+			cache.reset()
+			return id, nil
+		}
+	}
+	toCID, err := cache.ensure(ctx, root, nil)
+	if err != nil {
+		return "", err
+	}
+	if _, err := mgr.Move(ctx, toCID, e.ID); err != nil {
+		return toCID, err
+	}
+	if show != "" && show != e.Name {
+		if _, rerr := mgr.Rename(ctx, e.ID, show); rerr != nil {
+			// 改不动不算失败：内容已经在正确的位置，只是目录名还是原来的。
+			s.log.Warn("整理后改名失败，保留原目录名", "dir", e.Name, "want", show, "err", rerr)
+		}
+	}
+	return toCID, nil
+}
+
+// moveDirFiles 把 src 里的**文件**搬进 dst，搬空了就删掉壳目录。
+//
+// 不搬子目录：留着子目录说明这个目录不是「一集一目录」，里面的东西还没搬完，
+// 这时候删壳会把它们一起删掉。
+func (s *Server) moveDirFiles(ctx context.Context, mgr dirOps, src, dst string) error {
+	kids, err := mgr.ListAll(ctx, src, 500)
+	if err != nil {
+		return err
+	}
+	ids := make([]string, 0, len(kids))
+	for _, k := range kids {
+		if !k.IsDir {
+			ids = append(ids, k.ID)
+		}
+	}
+	if len(ids) == 0 {
+		return fmt.Errorf("目录里没有可搬的文件")
+	}
+	if _, err := mgr.Move(ctx, dst, ids...); err != nil {
+		return err
+	}
+	if left, err := mgr.ListAll(ctx, src, 500); err == nil && len(left) == 0 {
+		if _, err := mgr.Remove(ctx, src); err != nil {
+			// 删不掉只是留个空目录，不影响入库。
+			s.log.Debug("删除空目录失败", "id", src, "err", err)
+		}
+	}
+	return nil
+}
+
+// mergeInto 把 src 的内容并进 dst，搬空了就删掉 src。
+//
+// depth 管同名子目录往里并的层数：`剧名/Season 2` 撞上已有的 `剧名/Season 2`
+// 要再并一层，否则网盘会把第二个改名成 `Season 2(1)`，Emby 里就多出一个空季。
+// 两层够覆盖「剧 → 季 → 集」这个现实结构。
+func (s *Server) mergeInto(ctx context.Context, mgr dirOps, src, dst string, depth int) error {
+	kids, err := mgr.ListAll(ctx, src, 500)
+	if err != nil {
+		return err
+	}
+	rest := make([]string, 0, len(kids))
+	for _, k := range kids {
+		if k.IsDir && depth > 0 {
+			if id, ok := firstChildDir(ctx, mgr, dst, k.Name); ok {
+				if err := s.mergeInto(ctx, mgr, k.ID, id, depth-1); err != nil {
+					return err
+				}
+				continue
+			}
+		}
+		rest = append(rest, k.ID)
+	}
+	if len(rest) > 0 {
+		if _, err := mgr.Move(ctx, dst, rest...); err != nil {
+			return err
+		}
+	}
+	if left, err := mgr.ListAll(ctx, src, 500); err == nil && len(left) == 0 {
+		if _, err := mgr.Remove(ctx, src); err != nil {
+			s.log.Debug("删除空目录失败", "id", src, "err", err)
+		}
+	}
+	return nil
+}
+
+// firstChildDir 在 parent 下按名字（大小写不敏感）找一个子目录。
+func firstChildDir(ctx context.Context, mgr dirOps, parent, name string) (string, bool) {
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return "", false
+	}
+	entries, err := mgr.ListAll(ctx, parent, 200)
+	if err != nil {
+		return "", false
+	}
+	want := dirKey(name)
+	for _, e := range entries {
+		if e.IsDir && dirKey(e.Name) == want {
+			return e.ID, true
+		}
+	}
+	return "", false
 }
 
 // organizeRunResult 是执行结果，也给记录接口复用。
@@ -642,26 +839,15 @@ func (s *Server) runOrganize(ctx context.Context, cfg organize.Config, rule orga
 		if it.Dir != "" {
 			segs = strings.Split(it.Dir, "/")
 		}
-		// 目录条目：直接搬到库根，再把目录改成「片名 (年份)」。
-		//
-		// 以前是「先在根下建一个 片名 (年份)，再把整个目录搬进去」，于是
-		// 片名本来就规范的目录会变成 `片名 (年份)/片名 (年份)/文件`；
-		// 名字带发布组垃圾的目录则是 `片名 (年份)/原始长名/文件`。
-		// Emby 虽然认得出，但媒体库里全是这种双层目录，很难整理。
-		// 移动+改名是两步，但都是同一个网盘内的元数据操作，比多一层目录划算。
+		// 文件与目录走两条路：目录可能是「一整部剧」，也可能只是「一集」。
+		// 判断与落位都在 placeDir 里，这里只负责分派。
 		var toCID string
 		if e.IsDir {
-			toCID, err = cache.ensure(ctx, root, nil)
+			toCID, err = s.placeDir(ctx, mgr, cache, root, e, it)
 		} else {
 			toCID, err = cache.ensure(ctx, root, segs)
-		}
-		if err == nil {
-			_, err = mgr.Move(ctx, toCID, e.ID)
-		}
-		if err == nil && e.IsDir && len(segs) == 1 && segs[0] != e.Name {
-			// 改不动不算失败：文件已经在正确的位置，只是名字还是原来的。
-			if _, rerr := mgr.Rename(ctx, e.ID, segs[0]); rerr != nil {
-				s.log.Warn("整理后改名失败，保留原目录名", "dir", e.Name, "want", segs[0], "err", rerr)
+			if err == nil {
+				_, err = mgr.Move(ctx, toCID, e.ID)
 			}
 		}
 		if err != nil {

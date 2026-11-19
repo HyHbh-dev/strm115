@@ -2,6 +2,7 @@ package organize
 
 import (
 	"encoding/json"
+	"path"
 	"strings"
 	"testing"
 )
@@ -42,24 +43,26 @@ func TestRecognizeTargets(t *testing.T) {
 			// 整个季目录搬过去，且不能套两层 Season
 			name:  "某剧 第1季",
 			isDir: true,
-			want:  Item{Kind: KindSeries, Title: "某剧", Season: 1, Dir: "某剧"},
+			want:  Item{Kind: KindSeries, Title: "某剧", Season: 1, Dir: "某剧/Season 1"},
 		},
 		{
-			// 汉字季号：中文圈最常见的写法，「第一季」不能留在片名里
+			// 汉字季号：中文圈最常见的写法，「第一季」不能留在片名里，
+			// 落位要下钻到 Season 1（见 Recognize 里对目录条目的分支）
 			name:  "最后生还者 第一季",
 			isDir: true,
-			want:  Item{Kind: KindSeries, Title: "最后生还者", Season: 1, Dir: "最后生还者"},
+			want:  Item{Kind: KindSeries, Title: "最后生还者", Season: 1, Dir: "最后生还者/Season 1"},
 		},
 		{
 			name:  "繁花.第二季",
 			isDir: true,
-			want:  Item{Kind: KindSeries, Title: "繁花", Season: 2, Dir: "繁花"},
+			want:  Item{Kind: KindSeries, Title: "繁花", Season: 2, Dir: "繁花/Season 2"},
 		},
 		{
-			// S02 这种写法也要从目录名里剥掉，否则每季建一个独立剧目录
+			// S02 这种写法要从目录名里剥掉，并且落位下钻到 Season 2：
+			// 目录本身只装这一季，留在剧名那级就会和别的季挤在一起。
 			name:  "某剧.S02.1080p",
 			isDir: true,
-			want:  Item{Kind: KindSeries, Title: "某剧", Season: 2, Dir: "某剧"},
+			want:  Item{Kind: KindSeries, Title: "某剧", Season: 2, Dir: "某剧/Season 2"},
 		},
 		{
 			name:  "沙丘2.2024.2160p",
@@ -288,5 +291,35 @@ func TestCleanChineseReleaseName(t *testing.T) {
 	// 半角括号的老写法不能被改坏
 	if got := Recognize(Entry{ID: "y", Name: "空枪 (2026).mkv", Size: 5 << 30}, 0); got.Dir != "空枪 (2026)" {
 		t.Errorf("半角写法被改坏: %q", got.Dir)
+	}
+}
+
+// 目录条目带集号/季号时，落位必须下钻到 Season N。
+//
+// 真实事故：网盘里 `… Episode 199 …` 与 `… Episode 200 …` 是两个目录，
+// 都被当成「整部剧」搬到库根并改名成同一个剧名，第二个只能变成「剧名(1)」，
+// Emby 里一部剧裂成两个条目。
+func TestRecognizeDirWithEpisodeGoesToSeason(t *testing.T) {
+	cases := []struct {
+		name       string
+		wantSeason string // Dir 的最后一段
+	}{
+		{"The Last of Us (2023) S02 (1080p BluRay x265 10bit EAC3 Atmos)", "Season 2"},
+		{"[FSP DN] A Record of a Mortal’s Journey to Immortality Episode 199 1080p HEVC AAC", "Season 1"},
+	}
+	for _, c := range cases {
+		it := Recognize(Entry{ID: "d", Name: c.name, IsDir: true, Size: 5 << 30}, 0)
+		if it.Kind != KindSeries {
+			t.Fatalf("%q 应认成剧集，实际 %s", c.name, it.Kind)
+		}
+		if path.Base(it.Dir) != c.wantSeason {
+			t.Errorf("%q 的目标应是 …/%s，实际 %q（dir=%q）", c.name, c.wantSeason, path.Base(it.Dir), it.Dir)
+		}
+		if it.ShowDir == "" || it.ShowDir == it.Dir {
+			t.Errorf("%q 应单独给出剧名那级目录，实际 ShowDir=%q Dir=%q", c.name, it.ShowDir, it.Dir)
+		}
+		if !strings.HasPrefix(it.Dir, it.ShowDir+"/") {
+			t.Errorf("%q 的 Dir 应以 ShowDir 开头：show=%q dir=%q", c.name, it.ShowDir, it.Dir)
+		}
 	}
 }

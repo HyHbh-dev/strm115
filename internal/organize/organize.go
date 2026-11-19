@@ -250,6 +250,12 @@ type Item struct {
 	Dir    string `json:"dir"`
 	File   string `json:"file"`
 	Target string `json:"target"`
+	// ShowDir 是剧名那一级目录（`剧名 (年份)`，不含 Season）。
+	//
+	// 目录条目带季号时 Dir 会下钻到 `剧名 (年份)/Season N`，但执行层还要判断
+	// 「这个目录是一整部剧还是一集」——两个分支都要用到剧名这一级，单独留一个
+	// 字段比从 Dir 里反切字符串可靠。
+	ShowDir string `json:"show_dir,omitempty"`
 	// Lib 由调用方补（电影库 / 剧集库的名字），规则层不知道库叫什么。
 	Lib string `json:"lib,omitempty"`
 	// Skip 非空表示这条不该动，值是给用户看的原因。
@@ -415,10 +421,24 @@ func Recognize(e Entry, minSizeMB int64) Item {
 	}
 	switch it.Kind {
 	case KindSeries:
+		it.ShowDir = base
 		if e.IsDir {
-			// 目录本来就带着季结构（某剧 第1季/…），再套一层 Season 1
-			// 会变成 Season 1/第1季/第01集.mkv，Emby 认不出。
-			it.Dir = base
+			// 目录条目要分两种，差别是「这一步该不该下钻到 Season」：
+			//
+			//  - 单集 / 单季目录（`… Episode 199 …`、`某剧 S02 (1080p …)`）：
+			//    名字里带季集号，本身只装一集或一季。整年累月地把它当「整部剧」
+			//    搬到库根再改名成剧名，第二集就会因重名变成「剧名(1)」——
+			//    Emby 里同一部剧裂成两个条目，体积与集数还是各算各的。
+			//  - 整部剧目录（`某剧 全12集`、带 Season 子目录的合集）：
+			//    搬的是目录本身，不套 Season。
+			//
+			// 执行层还会再看一眼目录里有没有子目录：有（如 Season 1/Season 2
+			// 合集）就按整部剧处理，没有才按上面第一种下钻。
+			if it.Season > 0 {
+				it.Dir = path.Join(base, fmt.Sprintf("Season %d", it.Season))
+			} else {
+				it.Dir = base
+			}
 			it.File = ""
 		} else {
 			it.Dir = base

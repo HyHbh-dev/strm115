@@ -106,3 +106,68 @@ func TestCatalogLocalCardsCarrySize(t *testing.T) {
 		t.Fatalf("卡片体积应为 20G，实际 %d", cards[0].Size)
 	}
 }
+
+// 只差一个大小写的两个剧目录，在海报墙上是两张卡，体积和集数必须各算各的。
+//
+// 线上真实事故：The Last Of Us (2023) 与 The Last of Us (2023) 被 SQL LIKE
+// 当成同一个前缀，两张卡都显示 39.0 GB / 46 集 —— 用户看到的就是
+// 「两个一样大小的最后生还者」，还以为是重复下载而已。
+func TestCatalogCardsSeparateCaseTwin(t *testing.T) {
+	s, st := newServerWithStore(t)
+	ctx := context.Background()
+	libID, _, acct := seedCatalogLib(t, st)
+
+	upper := "The Last Of Us (2023)"
+	lower := "The Last of Us (2023)"
+	// 每部：1 集正片 + 1 条特别篇（第 0 季，不该算进集数）
+	seed := []store.Media{
+		{LibraryID: libID, Kind: "series", Season: 2, Episode: 1, Title: "The Last Of Us", Status: "ok",
+			RelPath: upper + "/S02E01.strm"},
+		{LibraryID: libID, Kind: "series", Season: 0, Episode: 40, Title: "The Last Of Us", Status: "ok",
+			RelPath: upper + "/Specials/S00E40.strm"},
+		{LibraryID: libID, Kind: "series", Season: 2, Episode: 1, Title: "The Last of Us", Status: "ok",
+			RelPath: lower + "/S02E01.strm"},
+	}
+	for _, m := range seed {
+		if err := st.UpsertMedia(ctx, m); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := st.UpsertFiles(ctx, acct, []store.File{
+		{LibraryID: libID, FileID: "u1", RelPath: upper + "/S02E01.strm", Size: 7 << 30},
+		{LibraryID: libID, FileID: "u2", RelPath: upper + "/Specials/S00E40.strm", Size: 1 << 30},
+		{LibraryID: libID, FileID: "l1", RelPath: lower + "/S02E01.strm", Size: 9 << 30},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	libs, err := st.ListLibraries(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cards, total := s.catalogFromLocal(ctx, libs, libID, "all", "", "", "", 1, 30)
+	if total != 2 || len(cards) != 2 {
+		t.Fatalf("应有两张卡，实际 total=%d len=%d", total, len(cards))
+	}
+	byName := map[string]catalogCard{}
+	for _, c := range cards {
+		byName[c.RelPath] = c
+	}
+	uc, ok := byName[upper+"/S02E01.strm"]
+	if !ok {
+		t.Fatalf("找不到大写那部的卡片: %+v", byName)
+	}
+	lc, ok := byName[lower+"/S02E01.strm"]
+	if !ok {
+		t.Fatalf("找不到小写那部的卡片: %+v", byName)
+	}
+	if uc.Size != 8<<30 {
+		t.Errorf("大写那部体积应为 7G+1G=8G，实际 %.1fG", float64(uc.Size)/(1<<30))
+	}
+	if lc.Size != 9<<30 {
+		t.Errorf("小写那部体积应为 9G，实际 %.1fG", float64(lc.Size)/(1<<30))
+	}
+	if uc.Episodes != 1 || lc.Episodes != 1 {
+		t.Errorf("特别篇不该算进集数：大写 %d 集、小写 %d 集", uc.Episodes, lc.Episodes)
+	}
+}

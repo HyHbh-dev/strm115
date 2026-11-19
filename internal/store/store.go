@@ -958,13 +958,62 @@ func (s *Store) GetFileByRelPath(ctx context.Context, libraryID int64, rel strin
 	return f, err == nil, err
 }
 
+// FileSizes 一次取回这批路径对应的文件体积（rel_path → 字节数）。
+//
+// 详情抽屉要显示每一集多大；逐集调 GetFileByRelPath 就是一季 20 次查询，
+// 而这里是「点开详情」的关键路径。找不到的路径不会出现在返回的 map 里，
+// 调用方按「没有就是不知道」处理即可。
+func (s *Store) FileSizes(ctx context.Context, libraryID int64, rels []string) (map[string]int64, error) {
+	out := make(map[string]int64, len(rels))
+	if len(rels) == 0 {
+		return out, nil
+	}
+	// SQLite 默认最多 999 个绑定变量，分批才不会在大库上炸。
+	const chunk = 400
+	for i := 0; i < len(rels); i += chunk {
+		end := i + chunk
+		if end > len(rels) {
+			end = len(rels)
+		}
+		batch := rels[i:end]
+		args := make([]any, 0, len(batch)+1)
+		args = append(args, libraryID)
+		for _, r := range batch {
+			args = append(args, r)
+		}
+		q := `SELECT rel_path, size FROM files WHERE library_id=? AND rel_path IN (?` +
+			strings.Repeat(",?", len(batch)-1) + `)`
+		rows, err := s.db.QueryContext(ctx, q, args...)
+		if err != nil {
+			return nil, err
+		}
+		for rows.Next() {
+			var p string
+			var n int64
+			if err := rows.Scan(&p, &n); err != nil {
+				rows.Close()
+				return nil, err
+			}
+			out[p] = n
+		}
+		err = rows.Err()
+		rows.Close()
+		if err != nil {
+			return nil, err
+		}
+	}
+	return out, nil
+}
+
 // ListFilesByPrefix 列某目录下所有网盘文件台账（整部剧一起删时用）。
+// 前缀条件见 store.prefixCond：不能用 LIKE，它不区分大小写，会把只差大小写的
+// 另一个剧目录一起算进来（体积翻倍、删一部连带删另一部）。
 func (s *Store) ListFilesByPrefix(ctx context.Context, libraryID int64, prefix string) ([]File, error) {
 	rows, err := s.db.QueryContext(ctx,
 		`SELECT id, library_id, account_id, file_id, pick_code, rel_path, name, size
-		 FROM files WHERE library_id=? AND (rel_path=? OR rel_path LIKE ? ESCAPE '\')
+		 FROM files WHERE library_id=? AND `+prefixCond+`
 		 ORDER BY rel_path`,
-		libraryID, prefix, escapeLike(prefix)+"/%")
+		libraryID, prefix, prefix, prefix)
 	if err != nil {
 		return nil, err
 	}

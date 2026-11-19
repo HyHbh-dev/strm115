@@ -104,3 +104,92 @@ func TestListMediaForSubtitleEmpty(t *testing.T) {
 		t.Fatalf("空库不该有条目: %+v", got)
 	}
 }
+
+// 只差大小写的两个目录是两部不同的剧，前缀查询必须分开。
+//
+// 真实坏样本：`The Last Of Us (2023)`（Vyndros）与 `The Last of Us (2023)`（Ghost）
+// 被 LIKE 当成同一个前缀 —— 海报墙两张卡都显示两套加起来的 39 GB、46 集，
+// 而且删其中一部会把另一部的台账一起删掉。
+func TestPrefixQueriesAreCaseSensitive(t *testing.T) {
+	s := openTest(t)
+	ctx := context.Background()
+	libID := seedTvLib(t, s)
+
+	upper := "The Last Of Us (2023)"
+	lower := "The Last of Us (2023)"
+	for _, m := range []Media{
+		{LibraryID: libID, Kind: "series", Season: 2, Episode: 1, IMDbID: "tt3581920", Status: "ok",
+			RelPath: upper + "/S02E01 - Upper.strm"},
+		{LibraryID: libID, Kind: "series", Season: 2, Episode: 1, IMDbID: "tt3581920", Status: "ok",
+			RelPath: lower + "/S02E01 - Lower.strm"},
+	} {
+		if err := s.UpsertMedia(ctx, m); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := s.UpsertFiles(ctx, 0, []File{
+		{LibraryID: libID, FileID: "u1", RelPath: upper + "/S02E01 - Upper.strm", Size: 7 << 30},
+		{LibraryID: libID, FileID: "l1", RelPath: lower + "/S02E01 - Lower.strm", Size: 8 << 30},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	fs, err := s.ListFilesByPrefix(ctx, libID, upper)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(fs) != 1 || fs[0].Size != 7<<30 {
+		t.Fatalf("大写目录应只匹配自己的 1 个文件（7G），实际 %d 个: %+v", len(fs), fs)
+	}
+
+	ms, err := s.ListMediaByPrefix(ctx, libID, upper)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(ms) != 1 {
+		t.Fatalf("大写目录应只匹配 1 条刮削记录，实际 %d 条", len(ms))
+	}
+
+	// 删掉大写那部，小写那部必须原样还在
+	if err := s.DeleteMediaByPrefix(ctx, libID, upper); err != nil {
+		t.Fatal(err)
+	}
+	left, err := s.ListMediaByPrefix(ctx, libID, lower)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(left) != 1 {
+		t.Fatalf("删一部连带删掉了另一部（剩 %d 条）", len(left))
+	}
+}
+
+// 中文目录：length() 对 TEXT 按字符计数，Go 的 len() 按字节。
+// 用错单位会把前缀切歪，中文路径就再也匹配不上（或匹配到隔壁）。
+func TestPrefixQueriesHandleChinesePaths(t *testing.T) {
+	s := openTest(t)
+	ctx := context.Background()
+	libID := seedTvLib(t, s)
+
+	root := "凡人修仙传：风起"
+	for _, m := range []Media{
+		{LibraryID: libID, Kind: "series", Season: 1, Episode: 1, IMDbID: "tt28797982", Status: "ok",
+			RelPath: root + "/Season 1/E01.strm"},
+		{LibraryID: libID, Kind: "series", Season: 1, Episode: 1, IMDbID: "tt28797982", Status: "ok",
+			RelPath: root + "外传/Season 1/E01.strm"},
+	} {
+		if err := s.UpsertMedia(ctx, m); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	got, err := s.ListMediaByPrefix(ctx, libID, root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 {
+		t.Fatalf("中文前缀应只匹配正片 1 条，实际 %d 条", len(got))
+	}
+	if !strings.HasSuffix(got[0].RelPath, "/Season 1/E01.strm") || strings.Contains(got[0].RelPath, "外传") {
+		t.Fatalf("匹配到了外传: %s", got[0].RelPath)
+	}
+}

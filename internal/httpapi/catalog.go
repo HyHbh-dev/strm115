@@ -412,12 +412,37 @@ func (s *Server) catalogFromEmby(ctx context.Context, srv mediaserver.Server, ca
 			m = catalogRepresentative(eps)
 		}
 		c := s.cardFromEmby(ctx, row.item, row.lib, row.rel, m)
-		if len(eps) > c.Episodes {
-			c.Episodes = len(eps)
+		if n := catalogEpisodesOf("series", eps); n > c.Episodes {
+			c.Episodes = n
 		}
 		cards = append(cards, c)
 	}
 	return cards, total, pg.Total, nil
+}
+
+// countRealEpisodes 数「正片集数」：第 0 季是特别篇 / 花絮，不算进「多少集」。
+//
+// 《最后生还者》那套 BluRay 带了 18 个 Specials，卡片上原本写成「25 集」，
+// 点进去才发现正片只有 7 集 —— 剧集卡片的集数是给人判断「齐不齐」用的，
+// 混进特辑就失去意义了。
+func countRealEpisodes(eps []store.Media) int {
+	n := 0
+	for _, m := range eps {
+		if m.Season > 0 {
+			n++
+		}
+	}
+	return n
+}
+
+// catalogEpisodesOf 按条目类型给卡片算集数：电影就是条数，剧集要剔掉特别篇。
+func catalogEpisodesOf(kind string, items []store.Media) int {
+	if kind == "series" {
+		if n := countRealEpisodes(items); n > 0 {
+			return n
+		}
+	}
+	return len(items)
 }
 
 // catalogRepresentative 从整部剧的分集记录里挑一条代表：优先「刮削成功 + 有海报」，
@@ -564,7 +589,7 @@ func (s *Server) catalogFromLocal(ctx context.Context, libs []store.Library, lib
 			MediaID:   best.ID,
 			NFO:       strings.TrimSpace(best.NFOFile) != "",
 			SubState:  best.SubState,
-			Episodes:  len(g.items),
+			Episodes:  catalogEpisodesOf(ct, g.items),
 			Added:     best.UpdatedAt.Format(time.RFC3339),
 			InLocal:   true,
 		}
@@ -800,6 +825,9 @@ func (s *Server) handleCatalogItem(w http.ResponseWriter, r *http.Request) {
 			if it.Type == "Series" {
 				kids, err := cat.Children(ctx, it.ID, []string{"Episode"})
 				if err == nil {
+					// 先攒起来再统一补体积：一季可能二十几集，逐集查库就是二十几次。
+					rows := make([]map[string]any, 0, len(kids))
+					rels := make([]string, 0, len(kids))
 					for _, k := range kids {
 						_, krel, found := s.catalogLocate(ctx, libs, k.Path)
 						row := map[string]any{
@@ -812,6 +840,14 @@ func (s *Server) handleCatalogItem(w http.ResponseWriter, r *http.Request) {
 								row["nfo"] = strings.TrimSpace(em.NFOFile) != ""
 								row["media_id"] = em.ID
 							}
+							rels = append(rels, krel)
+						}
+						rows = append(rows, row)
+					}
+					sizes, _ := s.st.FileSizes(ctx, l.ID, rels)
+					for _, row := range rows {
+						if n := sizes[row["rel_path"].(string)]; n > 0 {
+							row["size"] = n
 						}
 						episodes = append(episodes, row)
 					}
@@ -841,16 +877,27 @@ func (s *Server) handleCatalogItem(w http.ResponseWriter, r *http.Request) {
 		if m.Kind == "series" {
 			all, _ := s.st.ListMediaAll(ctx, m.LibraryID)
 			root := catalogShowRoot(m.RelPath)
+			picked := make([]store.Media, 0, len(all))
+			rels := make([]string, 0, len(all))
 			for _, em := range all {
 				if em.Kind != "series" || catalogShowRoot(em.RelPath) != root {
 					continue
 				}
-				episodes = append(episodes, map[string]any{
+				picked = append(picked, em)
+				rels = append(rels, em.RelPath)
+			}
+			sizes, _ := s.st.FileSizes(ctx, m.LibraryID, rels)
+			for _, em := range picked {
+				row := map[string]any{
 					"name":   firstNonEmptyLocal(em.MetaTitle, em.Title),
 					"season": em.Season, "episode": em.Episode,
 					"rel_path": em.RelPath, "sub_state": em.SubState,
 					"nfo": strings.TrimSpace(em.NFOFile) != "", "media_id": em.ID,
-				})
+				}
+				if n := sizes[em.RelPath]; n > 0 {
+					row["size"] = n
+				}
+				episodes = append(episodes, row)
 			}
 		}
 	default:

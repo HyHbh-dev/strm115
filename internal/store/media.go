@@ -616,20 +616,23 @@ func (s *Store) DeleteMediaByRelPaths(ctx context.Context, libraryID int64, rels
 	return nil
 }
 
+// prefixCond 是「某目录下所有条目」的 SQL 条件，参数按 (prefix, prefix, prefix) 传。
+//
+// 为什么不用 LIKE：SQLite 的 LIKE 对 ASCII **不区分大小写**，`The Last Of Us (2023)/%`
+// 会把 `The Last of Us (2023)/…` 也匹配进来。这两条路径在真实库里是两部不同的剧
+// （同一部剧被下了两套、目录只差一个大小写），用 LIKE 的后果很具体：
+// 海报墙两张卡都显示两套加起来的体积和集数，删其中一部会把另一部的台账一起删掉。
+//
+// substr(x,1,n)=y 走二进制比较，大小写敏感；length() 对 TEXT 按字符计数，
+// 所以中文目录名也切得准（用 Go 的 len() 会按字节算，中文就偏了）。
+const prefixCond = `(rel_path=? OR substr(rel_path, 1, length(?)+1) = ? || '/')`
+
 // DeleteMediaByPrefix 按目录前缀删刮削记录（删整部剧时用）。
 func (s *Store) DeleteMediaByPrefix(ctx context.Context, libraryID int64, prefix string) error {
 	_, err := s.db.ExecContext(ctx,
-		`DELETE FROM media_meta WHERE library_id=? AND (rel_path=? OR rel_path LIKE ? ESCAPE '\')`,
-		libraryID, prefix, escapeLike(prefix)+"/%")
+		`DELETE FROM media_meta WHERE library_id=? AND `+prefixCond,
+		libraryID, prefix, prefix, prefix)
 	return err
-}
-
-// escapeLike 把 LIKE 通配符转成字面量；网盘目录名里带 % 或 _ 并不罕见。
-func escapeLike(s string) string {
-	s = strings.ReplaceAll(s, `\`, `\\`)
-	s = strings.ReplaceAll(s, `%`, `\%`)
-	s = strings.ReplaceAll(s, `_`, `\_`)
-	return s
 }
 
 // MediaGenres 返回库里所有刮削记录出现过的类型（去重、按名称排序）。
@@ -754,9 +757,9 @@ func (s *Store) CountMedia(ctx context.Context, libraryID int64) (int, error) {
 func (s *Store) ListMediaByPrefix(ctx context.Context, libraryID int64, prefix string) ([]Media, error) {
 	rows, err := s.db.QueryContext(ctx,
 		`SELECT `+mediaCols+` FROM media_meta
-		 WHERE library_id=? AND (rel_path=? OR rel_path LIKE ? ESCAPE '\')
+		 WHERE library_id=? AND `+prefixCond+`
 		 ORDER BY rel_path`,
-		libraryID, prefix, escapeLike(prefix)+"/%")
+		libraryID, prefix, prefix, prefix)
 	if err != nil {
 		return nil, err
 	}

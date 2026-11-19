@@ -90,6 +90,8 @@ type Episode = {
   sub_origin?: string
   nfo?: boolean
   media_id?: number
+  /** 这一集的源文件字节数；台账里查不到就没有这个字段 */
+  size?: number
 }
 
 type LocalView = {
@@ -934,6 +936,8 @@ onMounted(async () => {
                       {{ ep.season ? `S${String(ep.season).padStart(2, '0')}` : '' }}{{ ep.episode ? `E${String(ep.episode).padStart(2, '0')}` : '' }}
                     </span>
                     <span class="truncate grow">{{ ep.name }}</span>
+                    <!-- 每集体积：右侧对齐成一列，扫一眼就能看出哪几集是高清/漏了 -->
+                    <span v-if="ep.size" class="ep-size mono">{{ fmtSize(ep.size) }}</span>
                     <span v-if="ep.nfo" class="mini-tag">nfo</span>
                     <span v-if="ep.sub_state === 'ok'" class="mini-tag ok">字幕</span>
                   </div>
@@ -1391,6 +1395,15 @@ onMounted(async () => {
   padding: 7px 10px;
   border-bottom: 1px solid var(--separator);
   font-size: 12.5px;
+}
+/* 分集体积：等宽数字 + 定宽右对齐，一列扫下来能直接比较 */
+.ep-size {
+  flex: none;
+  min-width: 64px;
+  text-align: right;
+  color: var(--muted);
+  font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
 }
 .ep-row:last-child {
   border-bottom: 0;

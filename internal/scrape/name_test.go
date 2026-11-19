@@ -152,3 +152,45 @@ func TestNum(t *testing.T) {
 		}
 	}
 }
+
+// S00Exx / Specials 目录是明确写的第 0 季（特别篇），不能被「季号没写按第一季算」
+// 的兜底改掉 —— 改掉之后 Emby 里第一季会凭空多出十几集，配图和简介全对不上。
+// 真实的坏样本：《最后生还者》Specials/S00E40 被存成 S01E40。
+func TestParseKeepsSeasonZero(t *testing.T) {
+	cases := []struct {
+		rel    string
+		title  string
+		season int
+		ep     int
+	}{
+		{"剧集/The Last of Us (2023)/Specials/S00E40 - Joel's Journey to Season 2.strm", "The Last of Us", 0, 40},
+		{"剧集/某剧/Specials/S00E01.mkv", "某剧", 0, 1},
+		{"剧集/某剧/Season 0/EP05.mkv", "某剧", 0, 5},
+		{"剧集/某剧/特别篇/第03集.mkv", "某剧", 0, 3},
+	}
+	for _, c := range cases {
+		got := Parse(c.rel)
+		if got.Kind != KindSeries {
+			t.Errorf("%s 应判为剧集，实际 %s", c.rel, got.Kind)
+			continue
+		}
+		if got.Season != c.season || got.Episode != c.ep {
+			t.Errorf("%s 应解析成 S%02dE%02d，实际 S%02dE%02d",
+				c.rel, c.season, c.ep, got.Season, got.Episode)
+		}
+	}
+}
+
+// 反面：季号真的没写时仍按第一季兜底，这是 Emby 的惯例，不能一起改掉。
+func TestParseStillDefaultsToSeasonOne(t *testing.T) {
+	cases := []string{
+		"剧集/某剧/Episode 199.mkv",
+		"剧集/某剧/某剧.EP05.mkv",
+	}
+	for _, rel := range cases {
+		got := Parse(rel)
+		if got.Kind != KindSeries || got.Season != 1 {
+			t.Errorf("%s 应兜底为第一季，实际 kind=%s season=%d", rel, got.Kind, got.Season)
+		}
+	}
+}

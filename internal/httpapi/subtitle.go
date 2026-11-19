@@ -19,6 +19,12 @@ import (
 	"strm115/internal/subtitle"
 )
 
+// subtitleItemTimeout 是单条补字幕的时间上限。
+//
+// 90 秒的依据：正常一条（查候选 + 下载 + 校验 + 可选翻译）在 2~20 秒之间，
+// 最慢的翻译路径也很少超过一分钟；超过 90 秒基本是请求挂住了，不是慢。
+const subtitleItemTimeout = 90 * time.Second
+
 // SubtitleProgress 是「整库补字幕」任务的进度。
 type SubtitleProgress struct {
 	LibraryID  int64  `json:"library_id"`
@@ -169,7 +175,12 @@ func (s *Server) runSubtitleJob(ctx context.Context, job *subtitleJob, lib store
 
 		job.update(func(p *SubtitleProgress) { p.Current = m.RelPath })
 
-		res, err := fetcher.Fetch(ctx, s.libRoot(lib), subtitle.Target{
+		// 每条一个上限。字幕站偶尔会把一个请求挂住不返回，没有上限时整批
+		// 都会跟着停住：2026-11-19 那次卡在《最后生还者》的花絮上，5 分钟
+		// 没推进，后面 39 条正片一条都没轮到，最后是进程重启才结束。
+		// 超时只让这一条记失败，循环继续往下走。
+		itemCtx, cancelItem := context.WithTimeout(ctx, subtitleItemTimeout)
+		res, err := fetcher.Fetch(itemCtx, s.libRoot(lib), subtitle.Target{
 			RelPath:   m.RelPath,
 			VideoName: path.Base(m.RelPath),
 			IMDbID:    m.IMDbID,
@@ -191,6 +202,7 @@ func (s *Server) runSubtitleJob(ctx context.Context, job *subtitleJob, lib store
 			// IMDb 下，光看片源名分不出来（见 subtitle.fitsRuntime 的注释）。
 			RuntimeMin: runtimeMinutes(m.Runtime),
 		})
+		cancelItem()
 
 		switch {
 		case errors.Is(err, subtitle.ErrNoSubtitle):

@@ -241,7 +241,11 @@ func Parse(relPath string) Parsed {
 	// 季号哪里都没写（`某剧/… Episode 199.mkv`、整理后落在剧名根目录的文件）：
 	// 按第一季算。Emby 对剧集根目录下的文件也是这么处理的；留 0 的话 nfo 会写成
 	// <season>0</season>，在 Emby 里就变成「特别篇」，和它自己的解析结果打架。
-	if hasEp && season == 0 {
+	//
+	// 例外：`S00E40` 是**明确写出来的**第 0 季，Specials/ 这类目录同理。
+	// 这两种不能被兜底改写成第 1 季 —— 否则第一季会凭空多出十几集，
+	// 在 Emby 里看着就像「剧集串了」，配图和简介全对不上。
+	if hasEp && season == 0 && !explicitSeasonZero(stem, dirs) {
 		season = 1
 	}
 
@@ -298,6 +302,39 @@ func findEpisode(s string) (season, episode int, ok bool) {
 		return 0, atoi(m[1]), true
 	}
 	return 0, 0, false
+}
+
+// explicitSeasonZero 判断这条路径是不是**明确**指向第 0 季（特别篇）：
+// 文件名写了 S00Exx，或落在 Specials / Extras 这类花絮目录里。
+//
+// 和「季号压根没写」要分开：后者按第一季兜底是对的（`Episode 199.mkv`），
+// 前者是用户/发布方明说的「这是特别篇」，改写就错了。
+func explicitSeasonZero(stem string, dirs []string) bool {
+	if m := reSeasonEpisode.FindStringSubmatch(stem); m != nil && atoi(m[1]) == 0 {
+		return true
+	}
+	for _, d := range dirs {
+		d = strings.TrimSpace(d)
+		// Specials / Extras / Featurettes 这类目录本身没有季号，天然是第 0 季
+		if isExtraDir(d) {
+			return true
+		}
+		// Season 0 / S00 / 第0季：写出来了就是第 0 季
+		if s, ok := findSeasonOnly(d); ok && s == 0 {
+			return true
+		}
+	}
+	return false
+}
+
+// isExtraDir 判断目录名是不是花絮目录。这些目录下的条目属于第 0 季。
+func isExtraDir(name string) bool {
+	switch strings.ToLower(strings.TrimSpace(name)) {
+	case "specials", "extras", "featurettes", "behind the scenes",
+		"deleted scenes", "trailers", "interviews", "特别篇", "番外":
+		return true
+	}
+	return false
 }
 
 func findSeasonOnly(s string) (int, bool) {

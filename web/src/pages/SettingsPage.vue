@@ -1061,7 +1061,7 @@ const backups = [
  * main.go / package.json。这里只显示后端真实回报的版本，不再假装能联网查更新：
  * 本项目没有发布通道，那个「下载并替换二进制」按钮以前点了只会弹个 toast。
  */
-const currentVersion = computed(() => session.version || 'v0.7.16')
+const currentVersion = computed(() => session.version || 'v0.7.17')
 /** 本版变更：每次跑 bump-version.py 时顺手改这一栏，用户能一眼看出换没换版本。 */
 const releaseNotes = [
   '新增版本号机制（VERSION + scripts/bump-version.py），每次修复递增',
@@ -1120,6 +1120,7 @@ const releaseNotes = [
   'v0.7.14：修「从影视详情点找资源，搜索页一片空白」—— 首次进搜索页时漏掉了那一次搜索',
   'v0.7.15：搜索结果自动剔掉同名游戏与软件包（《最后生还者》不再混进 FitGirl 打包的游戏），行尾显示过滤了几条',
   'v0.7.16：海报墙每张卡片左下角显示体积（剧集按整部累加），详情抽屉也能看到，不用再点进网盘看多大',
+  'v0.7.17：补字幕不再被花絮卡死（跳过 Featurettes/Specials，单条 90 秒超时）；S00Exx 与 Specials 正确归到第 0 季',
   ]
 </script>
 

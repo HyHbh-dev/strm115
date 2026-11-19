@@ -508,11 +508,20 @@ func (s *Store) CountMediaByTMDBID(ctx context.Context, kind string, tmdbID int)
 
 // ListMediaForSubtitle 只挑还需要补字幕的条目：
 // 有 IMDb ID、刮削成功、且还没有中文字幕。
+//
+// 花絮类目录（Featurettes / Extras / Specials …）一律排除。它们要么没有对白，
+// 要么被刮削当成一部独立电影（TMDB 上的「制作特辑」条目），拿去字幕站搜会
+// 命中一堆同名候选、逐条下载校验，把整批任务拖死 —— 2026-11-19 就是这样：
+// 《最后生还者》的 13 条 Featurettes 卡了 5 分钟，后面的正片一集都没轮到。
 func (s *Store) ListMediaForSubtitle(ctx context.Context, libraryID int64, redo bool) ([]Media, error) {
 	q := `SELECT ` + mediaCols + ` FROM media_meta
 		WHERE library_id=? AND status='ok' AND imdb_id<>''`
 	if !redo {
 		q += ` AND (sub_file='' OR sub_state='failed')`
+	}
+	// LIKE 在 SQLite 里对 ASCII 不区分大小写，且 %/x/% 能挡住路径中段。
+	for _, dir := range extraDirs {
+		q += ` AND rel_path NOT LIKE '%/` + dir + `/%'`
 	}
 	q += ` ORDER BY rel_path`
 	rows, err := s.db.QueryContext(ctx, q, libraryID)
@@ -529,6 +538,17 @@ func (s *Store) ListMediaForSubtitle(ctx context.Context, libraryID int64, redo 
 		out = append(out, m)
 	}
 	return out, rows.Err()
+}
+
+// extraDirs 是各家刮削器放花絮的固定目录名（Plex/Jellyfin 的惯例）。
+//
+// 写死在 SQL 里而不是走 Go 过滤，是因为这个查询本身要全表扫一遍，
+// 让数据库顺手挡掉比把几百行读进内存再筛更省。
+// 只收明确是「花絮」的目录名。像 Shorts（短片）这种可能本身就是正片内容，
+// 不能因为名字像就排除 —— 误杀的代价是用户永远等不到那条字幕。
+var extraDirs = []string{
+	"Featurettes", "Extras", "Specials", "Behind The Scenes",
+	"Deleted Scenes", "Interviews", "Trailers",
 }
 
 // ListMediaByRelPaths 一次取回这批路径的刮削记录，返回 rel_path → Media。

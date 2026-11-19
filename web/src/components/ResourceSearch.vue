@@ -176,6 +176,14 @@ function onSkip(q: string) {
 }
 
 // 外部带着关键词跳进来：直接搜，不弹候选（那边已经认过片了）
+//
+// immediate 不能省：从影视详情页、「发现与订阅」或外链第一次进搜索页时，
+// 父组件在自己的 setup 里就把 runId 从 0 加到了 1，等这个组件挂载时
+// props.runId 的初值已经是 1 —— 不带 immediate 的 watch 看不到任何「变化」，
+// 页面就停在空白（地址栏明明带着 q，用户以为搜索坏了）。
+//
+// 带上之后不会平白多搜一次：只有搜索页会用这个组件，而它传的 runId=0
+// 必然对应空关键词，会被下面的 `if (!q)` 挡掉。
 watch(
   () => props.runId,
   () => {
@@ -190,6 +198,7 @@ watch(
     pickerShown.value = false
     res.run({ q, en: props.initialEn || '', refresh: true })
   },
+  { immediate: true },
 )
 
 /** 重搜：重搜当前锁定 / 关键词，不再弹候选（和 search 区分开） */

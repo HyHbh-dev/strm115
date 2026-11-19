@@ -1061,7 +1061,7 @@ const backups = [
  * main.go / package.json。这里只显示后端真实回报的版本，不再假装能联网查更新：
  * 本项目没有发布通道，那个「下载并替换二进制」按钮以前点了只会弹个 toast。
  */
-const currentVersion = computed(() => session.version || 'v0.7.13')
+const currentVersion = computed(() => session.version || 'v0.7.14')
 /** 本版变更：每次跑 bump-version.py 时顺手改这一栏，用户能一眼看出换没换版本。 */
 const releaseNotes = [
   '新增版本号机制（VERSION + scripts/bump-version.py），每次修复递增',
@@ -1117,6 +1117,7 @@ const releaseNotes = [
   'v0.7.11：整理失败的真正原因（如 115 登录超时）现在会写日志、也进推送正文；同一原因 1 小时内不重复提醒',
   'v0.7.12：账号掉登录时自动把登录二维码推到 TG，扫码即写回原账号（整理规则、媒体库都不用改）；新增 /login 随时补一张',
   'v0.7.13：夸克网页 Cookie 失效也能扫码续期；新增 /cookie，可直接把 Cookie 贴给机器人保存',
+  'v0.7.14：修「从影视详情点找资源，搜索页一片空白」—— 首次进搜索页时漏掉了那一次搜索',
   ]
 </script>
 

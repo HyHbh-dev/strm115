@@ -37,7 +37,7 @@ const props = withDefaults(
 )
 
 const emit = defineEmits<{
-  (e: 'find', p: { q: string; en: string }): void
+  (e: 'find', p: { q: string; en: string; season?: number }): void
 }>()
 
 interface SeasonLen {
@@ -120,10 +120,12 @@ async function load() {
 watch(() => JSON.stringify(props.target), () => void load(), { immediate: true })
 
 /** 找资源：把这部片的片名与英文原名交给调用方（页面跳转 / 面板重搜）。 */
-function findResource() {
+function findResource(season?: number) {
   emit('find', {
     q: d.value?.title || titleFallback.value,
     en: d.value?.original || '',
+    // 从分季列表点进来的：只搜这一季，否则新季在播时旧季整季包会被挤掉
+    season: season && season > 0 ? season : undefined,
   })
 }
 
@@ -231,7 +233,7 @@ const subText: Record<string, string> = {
           <p v-else class="muted small">这部片暂时没有简介。</p>
 
           <div class="row wrap" style="gap: 8px; margin-top: 12px">
-            <button class="btn btn-primary" :disabled="!displayTitle" @click="findResource">
+            <button class="btn btn-primary" :disabled="!displayTitle" @click="findResource()">
               <AppIcon name="search" :size="15" />{{ compact ? '用这部片搜资源' : '找资源' }}
             </button>
             <button
@@ -269,16 +271,32 @@ const subText: Record<string, string> = {
             <div v-if="seasonLens.length">
               <span class="muted small">分季集数</span>
               <div class="row wrap" style="gap: 6px; margin-top: 6px">
-                <span v-for="s in seasonLens" :key="s.season" class="badge">
+                <button
+                  v-for="s in seasonLens"
+                  :key="s.season"
+                  class="chip"
+                  :title="`只搜第 ${s.season} 季的资源`"
+                  @click="findResource(s.season)"
+                >
                   第 {{ s.season }} 季 · {{ s.episodes }} 集
-                </span>
+                </button>
               </div>
+              <p class="muted small" style="margin-top: 6px">点某一季 = 只搜这一季（种子站按 S0N、频道按「第N季」）</p>
             </div>
             <div v-else-if="d?.seasons?.length">
               <span class="muted small">季</span>
               <div class="row wrap" style="gap: 6px; margin-top: 6px">
-                <span v-for="s in d.seasons" :key="s" class="badge">第 {{ s }} 季</span>
+                <button
+                  v-for="s in d.seasons"
+                  :key="s"
+                  class="chip"
+                  :title="`只搜第 ${s} 季的资源`"
+                  @click="findResource(s)"
+                >
+                  第 {{ s }} 季
+                </button>
               </div>
+              <p class="muted small" style="margin-top: 6px">点某一季 = 只搜这一季</p>
             </div>
             <HEmpty
               v-if="!d?.director?.length && !d?.cast?.length && !seasonLens.length && !d?.seasons?.length"

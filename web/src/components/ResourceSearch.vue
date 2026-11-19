@@ -37,8 +37,8 @@ import { copyText } from '@/utils/format'
  * 用 runId 而不是 watch(initialQ)：同一部片连点两次也要能重新搜。
  */
 const props = withDefaults(
-  defineProps<{ initialQ?: string; initialEn?: string; runId?: number }>(),
-  { initialQ: '', initialEn: '', runId: 0 },
+  defineProps<{ initialQ?: string; initialEn?: string; initialSeason?: number; runId?: number }>(),
+  { initialQ: '', initialEn: '', initialSeason: 0, runId: 0 },
 )
 
 /**
@@ -78,6 +78,81 @@ const pickerShown = ref(false)
 const pickerRef = ref<InstanceType<typeof TitlePicker> | null>(null)
 
 const res = useResSearch()
+
+/**
+ * 这部剧有哪些季 —— 用来画「全部季 / 第1季 / 第2季」那一排按钮。
+ *
+ * 只在锁定剧集时去问一次 TMDB 详情（认片候选本身不带季列表）。拿不到就
+ * 退回「结果里出现过的最大季号」：界面仍然能用，只是选项可能不全。
+ *
+ * 为什么必须知道总季数：想补第 1 季时，搜索结果里往往一条 S01 都没有
+ * （新季在播，旧季整季包被每源条数上限挤掉了），只按结果生成选项
+ * 就等于「用户永远点不到第 1 季」。
+ */
+const seasonNums = ref<number[]>([])
+const seasonsLoading = ref(false)
+
+async function loadSeasonNums(hit: TitleHit | null) {
+  seasonNums.value = []
+  if (!hit || hit.kind !== 'tv' || hit.source !== 'tmdb' || !hit.id) return
+  seasonsLoading.value = true
+  try {
+    const d: any = await api.title.detail({
+      type: 'tv',
+      tmdb_id: hit.id,
+      q: hit.title,
+      year: hit.year || '',
+    })
+    const set = new Set<number>()
+    for (const s of d?.season_episodes ?? []) {
+      const n = Number(s?.season)
+      if (n > 0) set.add(n)
+    }
+    for (const s of d?.seasons ?? []) {
+      const n = Number(s)
+      if (n > 0) set.add(n)
+    }
+    seasonNums.value = [...set].sort((a, b) => a - b)
+  } catch {
+    // 详情拉不到不影响搜资源：只剩「全部季」，用户仍可手动搜
+  } finally {
+    seasonsLoading.value = false
+  }
+}
+
+/** 季按钮列表：TMDB 的季 ∪ 结果里认出来的季，补成 1..max 连续段。 */
+const seasonChoices = computed(() => {
+  const set = new Set<number>(seasonNums.value)
+  for (const it of res.result.value?.items ?? []) {
+    for (const s of it.seasons ?? []) if (s > 0) set.add(s)
+  }
+  const max = set.size ? Math.max(...set) : 0
+  const out: number[] = []
+  for (let i = 1; i <= max; i++) out.push(i)
+  return out
+})
+
+/**
+ * 切季 = 带季号重搜，同时本地再筛一遍。
+ *
+ * 只做本地筛选是不够的：新季在播时，旧季的整季包早就被挤出了每源上限，
+ * 结果集里根本没有它。反过来只让后端搜也不行 —— 源站仍会掺几条别的季，
+ * 所以两边都做。
+ */
+function pickSeason(n: number) {
+  if (res.season.value === n || res.loading.value) return
+  const q = picked.value?.title || keyword.value
+  const e = picked.value?.original || en.value
+  // 不用 refresh：不同季是不同的缓存键，第一次本来就要联网，切回来能秒回
+  res.run({ q, en: e, season: n })
+}
+
+/** 结果行上的季标记：S02 / S01+S02（合集），认不出就不显示。 */
+function seasonTag(r: ResItem): string {
+  const ss = r.seasons ?? []
+  if (!ss.length) return ''
+  return ss.map((n) => 'S' + String(n).padStart(2, '0')).join('+')
+}
 
 /**
  * 结果行末尾的「已过滤」后缀。
@@ -181,6 +256,9 @@ function onPick(hit: TitleHit) {
     year: hit.year || '',
   })
   res.run({ q: hit.title, en: hit.original, refresh: true })
+  // 换了一部片，季选项跟着换：不重置的话，从「第 3 季」切到一部只有 1 季的
+  // 剧，界面还留着上一部的季号，点一下就是一次毫无意义的搜索。
+  void loadSeasonNums(hit)
   toast.success(`已锁定《${hit.title}》，同时按英文原名搜 TG 与种子站`)
 }
 
@@ -188,6 +266,7 @@ function onPick(hit: TitleHit) {
 function onSkip(q: string) {
   picked.value = null
   pickerShown.value = false
+  seasonNums.value = []
   res.run({ q, en: en.value, refresh: true })
 }
 
@@ -212,16 +291,17 @@ watch(
     }
     picked.value = null
     pickerShown.value = false
-    res.run({ q, en: props.initialEn || '', refresh: true })
+    seasonNums.value = []
+    res.run({ q, en: props.initialEn || '', season: props.initialSeason || 0, refresh: true })
   },
   { immediate: true },
 )
 
-/** 重搜：重搜当前锁定 / 关键词，不再弹候选（和 search 区分开） */
+/** 重搜：重搜当前锁定 / 关键词与当前季，不再弹候选（和 search 区分开） */
 function rerun() {
   const q = picked.value?.title || keyword.value
   const e = picked.value?.original || en.value
-  res.run({ q, en: e, refresh: true })
+  res.run({ q, en: e, season: res.season.value, refresh: true })
 }
 
 /**
@@ -377,6 +457,36 @@ function onSubscribed() {
           </button>
         </div>
 
+        <!-- 季选择：只有锁定的剧集才出现。整部剧搜的时候，正在播的新季会
+             把旧季的整季包挤出每源上限，想补哪一季就在这里点一下。 -->
+        <div
+          v-if="picked?.kind === 'tv' && (seasonsLoading || seasonChoices.length)"
+          class="row wrap"
+          style="gap: 6px; align-items: center"
+        >
+          <span class="muted small">季</span>
+          <button
+            class="chip"
+            :class="{ 'is-active': !res.season.value }"
+            @click="pickSeason(0)"
+          >
+            全部季
+          </button>
+          <button
+            v-for="n in seasonChoices"
+            :key="n"
+            class="chip"
+            :class="{ 'is-active': res.season.value === n }"
+            @click="pickSeason(n)"
+          >
+            第 {{ n }} 季
+          </button>
+          <span v-if="seasonsLoading" class="muted small">查季数…</span>
+          <span v-else-if="res.season.value" class="muted small">
+            只搜第 {{ res.season.value }} 季 · 种子站按 S{{ String(res.season.value).padStart(2, '0') }} 搜，频道按「第{{ res.season.value }}季」搜
+          </span>
+        </div>
+
         <!-- 候选面板：search() 打开，选中 / 跳过之后才真正搜资源 -->
         <TitlePicker
           v-if="pickerShown"
@@ -429,6 +539,7 @@ function onSubscribed() {
             <span v-if="picked.original" class="muted">· {{ picked.original }}</span>
             <span v-if="picked.year" class="muted">· {{ picked.year }}</span>
             <span class="badge">{{ picked.kind === 'tv' ? '剧集' : '电影' }}</span>
+            <span v-if="res.season.value" class="badge badge-accent">只看第 {{ res.season.value }} 季</span>
           </span>
           <span class="grow" />
           <button
@@ -465,6 +576,8 @@ function onSubscribed() {
             <p class="res-title">{{ r.title }}</p>
             <div class="row wrap small muted" style="gap: 7px; margin-top: 3px">
               <span class="badge" :class="r.kind === 'tg' ? 'badge-info' : ''">{{ r.source }}</span>
+              <!-- 季标记：一眼看出这条是第几季（合集显示 S01+S02） -->
+              <span v-if="seasonTag(r)" class="badge mono badge-accent">{{ seasonTag(r) }}</span>
               <!-- 认出来的 115 分享：码 + 提取码都亮出来，不用点开原帖核对 -->
               <span v-if="r.share_code" class="badge badge-success mono" :title="r.share_url">
                 115 · {{ r.share_code }}<template v-if="r.share_pwd"> · {{ r.share_pwd }}</template>
@@ -571,7 +684,9 @@ function onSubscribed() {
           :title="res.error.value || (res.result.value ? '这几个源都没搜到' : '还没开始搜')"
           :desc="
             res.result.value
-              ? '换英文名再试，或放开体积筛选；也可以到「系统配置 → 资源来源」加更多来源'
+              ? res.season.value
+                ? `第 ${res.season.value} 季没搜到：点「全部季」再翻一遍，或换英文名试`
+                : '换英文名再试，或放开体积筛选；也可以到「系统配置 → 资源来源」加更多来源'
               : '中文名直接搜就行，后端会去 IMDb 换英文名'
           "
           icon="search"

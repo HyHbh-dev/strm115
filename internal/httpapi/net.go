@@ -119,13 +119,22 @@ func (s *Server) handleResSearch(w http.ResponseWriter, r *http.Request) {
 	}
 
 	kind := strings.TrimSpace(query.Get("kind"))
+	// season=N 表示「只搜第 N 季」：种子站拼 S0N、TG 频道拼「第N季」。
+	// 一部有多季的剧，不指定季时搜回来几乎全是正在播的新季，旧季整季包
+	// 会被每源的条数上限挤掉；指定后用户能直接补上缺的那一季。
+	season := 0
+	if v := strings.TrimSpace(query.Get("season")); v != "" {
+		if n, err := strconv.Atoi(v); err == nil && n > 0 && n <= 99 {
+			season = n
+		}
+	}
 	// refresh=1 只有「重搜」按钮会带：默认几分钟内复用缓存，
 	// 切换来源筛选是前端本地过滤，压根不该再发一次请求。
 	refresh := query.Get("refresh") == "1"
 
 	res, err := s.searchResource(r.Context(), resSearchOpts{
 		Q: q, Kind: kind, EN: strings.TrimSpace(query.Get("en")),
-		Limit: limit, Refresh: refresh,
+		Season: season, Limit: limit, Refresh: refresh,
 	})
 	if res == nil {
 		writeErr(w, http.StatusBadGateway, err)
@@ -184,8 +193,10 @@ func (s *Server) handleResTest(w http.ResponseWriter, r *http.Request) {
 // 多带一个 Refresh 时不用动订阅、机器人两处调用签名。
 type resSearchOpts struct {
 	Q, Kind, EN string
-	Limit       int
-	Refresh     bool
+	// Season 大于 0 = 只搜这一季（种子站 S0N / 频道 第N季）。
+	Season  int
+	Limit   int
+	Refresh bool
 }
 
 // resourceSearch 是订阅轮询器和 Telegram 机器人共用的入口。
@@ -237,6 +248,7 @@ func (s *Server) searchResource(ctx context.Context, o resSearchOpts) (*resource
 		Custom:       s.setting(ctx, "res_sites_custom"),
 		Proxy:        proxy,
 		Limit:        limit,
+		Season:       o.Season,
 		Timeout:      12 * time.Second,
 		Refresh:      o.Refresh,
 	})

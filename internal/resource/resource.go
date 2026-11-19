@@ -55,6 +55,10 @@ type Item struct {
 	QuarkPwd   string `json:"quark_pwd,omitempty"`
 	QuarkURL   string `json:"quark_url,omitempty"`
 	Category   string `json:"category,omitempty"`
+	// Seasons 是标题里认出来的季号（升序），认不出就是空。
+	// 一部剧搜出来常常 S1 整季包和 S2 新集混排，前端靠它按季筛选；
+	// 空值表示「不确定」，筛选时这类条目每季都保留（宁多不漏）。
+	Seasons []int `json:"seasons,omitempty"`
 }
 
 // Status 是单个源的执行情况。前端用它显示「哪几个源没搜到 / 挂了」。
@@ -113,6 +117,10 @@ type Options struct {
 	Kind         string   // tg / torrent / 空 = 都要
 	Channels     []string // TG 频道名（不带 @）
 	Sites        []string // tpb / nyaa / dmhy / mikan / uindex / therarbg / clm
+	// Season 大于 0 时只搜这一季：种子站的查询词拼成「片名 S02」，
+	// TG 频道拼成「片名 第二季」。不拼的话，有新一季在播的剧搜出来几乎
+	// 全是新季的集，旧季的整季包被挤到 limit 之外，用户根本看不到。
+	Season int
 	// Custom 是用户自填的 RSS / Torznab 源，多行文本原样传进来
 	// （格式见 ParseCustomSites）。这里收字符串而不是结构体，是为了让调用方
 	// 直接从设置表读一行就传，不必自己解析一遍。
@@ -327,6 +335,17 @@ func (s *Service) Search(ctx context.Context, opt Options) (*Result, error) {
 	if strings.EqualFold(channelQ, q) {
 		channelQ = "" // 和主查询一样就没必要再打一遍 t.me
 	}
+	// 指定季：种子站和频道各自拼自己的季标记。拼之前先把年份去掉，
+	// 「The Last of Us 2023 S02」在种子站里一条都命中不了 —— 季度包的标题
+	// 通常不写年份。
+	channelMain := q
+	if opt.Season > 0 {
+		siteQ = withSeason(siteQ, opt.Season)
+		channelMain = withSeasonCN(q, opt.Season)
+		if channelQ != "" {
+			channelQ = withSeason(channelQ, opt.Season)
+		}
+	}
 	if opt.Limit <= 0 {
 		opt.Limit = 20
 	}
@@ -380,12 +399,12 @@ func (s *Service) Search(ctx context.Context, opt Options) (*Result, error) {
 				t0 := time.Now()
 				// 一个频道两种词在同一个 goroutine 里串行查：t.me 对同一 IP
 				// 的并发很敏感，把它们也丢进 sem 很容易自己把自己测成超时。
-				cacheQ := q + "\x01" + channelQ
+				cacheQ := channelMain + "\x01" + channelQ
 				its, cached, err := s.cachedSource(
 					sourceCacheKey("tg:"+ch, cacheQ, opt.Proxy, opt.Limit),
 					tgCacheTTL, opt.Refresh,
 					func() ([]Item, error) {
-						a, _, e := s.telegram(ctx, hc, ch, q, opt.Limit, opt.Refresh)
+						a, _, e := s.telegram(ctx, hc, ch, channelMain, opt.Limit, opt.Refresh)
 						if e != nil {
 							// 中文没查到不代表英文也查不到，但只要有一个成了
 							// 就当这个源是好的，别整条标红。
@@ -475,9 +494,14 @@ func (s *Service) Search(ctx context.Context, opt Options) (*Result, error) {
 	// 再剔非影视：同名游戏会跟着剧集一起被搜出来（《最后生还者》尤其典型），
 	// 这些条目在这个项目里没有任何用处 —— 转存不进媒体库，也没法 302 播放。
 	items, notVideo := dropNonVideo(items)
+	// 每条结果标上标题里的季号：前端按季筛选靠它，不重新联网。
+	// 认不出的留空（nil），表示「不确定」，筛选时每季都保留。
+	for i := range items {
+		items[i].Seasons = SeasonsOf(items[i].Title)
+	}
 	// 中文名和英文名都算相关性：TG 频道现在两种词都搜，
 	// 只按中文打分会把英文标题的结果全压到列表底部。
-	sortItems(items, q, siteQ, channelQ)
+	sortItems(items, channelMain, siteQ, channelQ)
 	// 源的状态按「注册顺序」排，不然每次刷新顺序都在跳。
 	sort.SliceStable(status, func(i, j int) bool {
 		ri, rj := statusRank(status[i]), statusRank(status[j])

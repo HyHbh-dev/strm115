@@ -23,6 +23,8 @@ defineOptions({ name: 'SearchPage' })
 const route = useRoute()
 const q = ref('')
 const en = ref('')
+/** 只搜第几季（0 = 全部）；从详情页「第 2 季」按钮或外链 ?season=2 带进来 */
+const season = ref(0)
 const runId = ref(0)
 
 /** 右栏正在看的片；null 表示没打开详情，只看结果列表。 */
@@ -32,16 +34,20 @@ const detail = ref<TitleTarget | null>(null)
 // 如果每次都 runId++，KeepAlive 就白保了 —— 结果还在，却又重新打一次网络。
 let lastQ = ''
 let lastEn = ''
+let lastSeason = 0
 
 function syncFromRoute() {
   const nq = String(route.query.q || '').trim()
   const ne = String(route.query.en || '').trim()
+  const ns = Number(route.query.season || 0) || 0
   if (!nq) return
-  if (nq === lastQ && ne === lastEn) return
+  if (nq === lastQ && ne === lastEn && ns === lastSeason) return
   lastQ = nq
   lastEn = ne
+  lastSeason = ns
   q.value = nq
   en.value = ne
+  season.value = ns
   runId.value++
 }
 
@@ -57,10 +63,11 @@ function closeDetail() {
 }
 
 /** 面板里的「用这部片搜资源」：填回左侧并重搜，同时收起面板看结果。 */
-function findWithTitle(p: { q: string; en: string }) {
+function findWithTitle(p: { q: string; en: string; season?: number }) {
   if (!p.q) return
   q.value = p.q
   en.value = p.en || ''
+  season.value = p.season && p.season > 0 ? p.season : 0
   runId.value++
   detail.value = null
 }
@@ -74,6 +81,7 @@ const hasDetail = computed(() => !!detail.value)
       <ResourceSearch
         :initial-q="q"
         :initial-en="en"
+        :initial-season="season"
         :run-id="runId"
         @open-detail="openDetail"
       />

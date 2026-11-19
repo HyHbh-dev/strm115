@@ -44,6 +44,13 @@ export interface ResItem {
   quark_share?: string
   quark_pwd?: string
   quark_url?: string
+  /**
+   * 标题里认出来的季号（后端解析，升序）。
+   *
+   * 一部剧搜出来常常 S1 整季包和 S2 新集混排，靠它按季筛；
+   * 空/缺省表示「认不出」，筛选时每季都保留（宁多不漏，和体积筛选一致）。
+   */
+  seasons?: number[]
 }
 
 export interface ResSource {
@@ -117,19 +124,47 @@ export function filterByKind(items: ResItem[], kind: string): ResItem[] {
   return items
 }
 
+/**
+ * 季筛选同样是本地过滤，但和来源/体积有一处不同：
+ *
+ * 后端按季搜过之后，结果里仍可能出现「认不出季号」的条目（合集、只写
+ * 更新至 N 集）。这些一律保留 —— 用户要的整季包常常正是这种写法，
+ * 因为认不出就把它藏起来，比多显示两条糟糕得多。
+ */
+export function filterBySeason(items: ResItem[], season: number): ResItem[] {
+  if (!season) return items
+  return items.filter((it) => {
+    const ss = it.seasons
+    if (!ss || !ss.length) return true
+    return ss.includes(season)
+  })
+}
+
 export function useResSearch() {
   const loading = ref(false)
   const error = ref('')
   const result = ref<ResResult | null>(null)
   const minSize = ref(0)
   const kind = ref('')
+  /**
+   * 当前只看第几季（0 = 全部）。
+   *
+   * 和后端参数同名但职责不同：后端按季搜（种子站 S02 / 频道 第二季），
+   * 这里再本地过一遍，把明显属于别的季的条目挡掉。两个都要 ——
+   * 只靠后端搜，源站仍会返回几条 S1；只靠本地过滤，旧季的整季包
+   * 早就被「正在播的新季」挤出了每源上限，根本不在结果里。
+   */
+  const season = ref(0)
 
   /** 一次只显示 5 条：结果动辄几十条，一屏全铺开反而找不到重点。 */
   const PAGE_SIZE = 5
   const page = ref(1)
 
   const items = computed(() =>
-    filterBySize(filterByKind(result.value?.items ?? [], kind.value), minSize.value),
+    filterBySeason(
+      filterBySize(filterByKind(result.value?.items ?? [], kind.value), minSize.value),
+      season.value,
+    ),
   )
   const totalPages = computed(() => Math.max(1, Math.ceil(items.value.length / PAGE_SIZE)))
   const pagedItems = computed(() => {
@@ -169,7 +204,7 @@ export function useResSearch() {
    * 发起一轮搜索。refresh=true 才让后端跳过缓存；
    * 切换来源或体积筛选请用 kind / minSize，不要调这里。
    */
-  async function run(params: { q: string; en?: string; limit?: number; refresh?: boolean }) {
+  async function run(params: { q: string; en?: string; season?: number; limit?: number; refresh?: boolean }) {
     const q = params.q.trim()
     if (!q) {
       error.value = '先输入要搜的片名'
@@ -177,9 +212,11 @@ export function useResSearch() {
     }
     loading.value = true
     error.value = ''
+    season.value = params.season && params.season > 0 ? params.season : 0
     try {
       const query: Record<string, string | number> = { q, limit: params.limit ?? 30 }
       if (params.en?.trim()) query.en = params.en.trim()
+      if (season.value) query.season = season.value
       if (params.refresh) query.refresh = 1
       const r = await api.transfer.resSearch(query)
       result.value = r as ResResult
@@ -198,11 +235,12 @@ export function useResSearch() {
     error.value = ''
     kind.value = ''
     minSize.value = 0
+    season.value = 0
     page.value = 1
   }
 
   return {
     loading, error, result, items, pagedItems, page, pageSize: PAGE_SIZE, totalPages,
-    nextPage, prevPage, minSize, kind, lookupNote, cachedNote, run, reset,
+    nextPage, prevPage, minSize, kind, season, lookupNote, cachedNote, run, reset,
   }
 }

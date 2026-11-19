@@ -62,12 +62,14 @@ function goBack() {
 }
 
 /** 找资源：带片名 + 英文原名进资源搜索页，进页面就自动开搜。 */
-function onFind(p: { q: string; en: string }) {
+function onFind(p: { q: string; en: string; season?: number }) {
   router.push({
     path: '/search',
     query: {
       q: p.q || titleFallback.value,
       en: p.en === p.q ? '' : p.en,
+      // 从分季列表点的：带上季号，搜索页直接只搜这一季
+      season: p.season ? String(p.season) : undefined,
     },
   })
 }

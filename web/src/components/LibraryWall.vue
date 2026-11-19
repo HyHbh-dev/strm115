@@ -24,6 +24,7 @@ import HPanel from './HPanel.vue'
 import HSwitch from './HSwitch.vue'
 import { api } from '@/api/endpoints'
 import { toast } from '@/stores/toast'
+import { fmtSize } from '@/utils/format'
 
 /* ---------------- 类型 ---------------- */
 /** 库的一个网盘来源（115 / 夸克）。v0.2.7 起一个库可以挂多个。 */
@@ -752,6 +753,8 @@ onMounted(async () => {
             <div v-else class="ph" :style="phStyle(it)">{{ it.name }}</div>
             <span v-if="it.rating" class="rate">★ {{ it.rating.toFixed(1) }}</span>
             <span class="kind-tag">{{ it.type === 'series' ? '剧集' : '电影' }}</span>
+            <!-- 体积放左下角：副标题那行已经挤了年份、媒体库、集数，再加就换行 -->
+            <span v-if="it.size" class="size-tag">{{ fmtSize(it.size) }}</span>
             <div class="card-actions">
               <button class="ca" title="编辑元数据" @click.stop="openEdit(it)">
                 <AppIcon name="edit" :size="14" />
@@ -844,6 +847,7 @@ onMounted(async () => {
                 <span v-if="detail.item.year" class="badge">{{ detail.item.year }}</span>
                 <span v-if="detail.item.rating" class="badge badge-warning">★ {{ detail.item.rating.toFixed(1) }}</span>
                 <span v-if="detail.item.episodes" class="badge">{{ detail.item.episodes }} 集</span>
+                <span v-if="detail.item.size" class="badge">{{ fmtSize(detail.item.size) }}</span>
                 <span v-if="detail.item.library" class="badge">{{ detail.item.library }}</span>
               </div>
 
@@ -1199,6 +1203,19 @@ onMounted(async () => {
   color: #fff;
   font-size: 10.5px;
   font-weight: 600;
+}
+/* 体积标签：左下角。右下给 hover 出来的编辑/删除按钮，右上给星级。 */
+.size-tag {
+  position: absolute;
+  left: 7px;
+  bottom: 7px;
+  padding: 1px 7px;
+  border-radius: var(--r-full);
+  background: rgb(10 8 6 / 0.7);
+  color: #fff;
+  font-size: 10.5px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
 }
 .card-actions {
   position: absolute;

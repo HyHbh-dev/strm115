@@ -411,7 +411,7 @@ func (s *Server) catalogFromEmby(ctx context.Context, srv mediaserver.Server, ca
 		if m.ID == 0 && len(eps) > 0 {
 			m = catalogRepresentative(eps)
 		}
-		c := s.cardFromEmby(row.item, row.lib, row.rel, m)
+		c := s.cardFromEmby(ctx, row.item, row.lib, row.rel, m)
 		if len(eps) > c.Episodes {
 			c.Episodes = len(eps)
 		}
@@ -435,14 +435,15 @@ func catalogRepresentative(eps []store.Media) store.Media {
 	return best
 }
 
-func (s *Server) cardFromEmby(it mediaserver.CatalogItem, lib store.Library, rel string, m store.Media) catalogCard {
+func (s *Server) cardFromEmby(ctx context.Context, it mediaserver.CatalogItem, lib store.Library, rel string, m store.Media) catalogCard {
 	key := embyKey(it.ID)
+	ct := catalogTypeOf(it.Type)
 	c := catalogCard{
 		Key:       key,
 		ID:        it.ID,
 		Name:      it.Name,
 		Original:  it.OriginalTitle,
-		Type:      catalogTypeOf(it.Type),
+		Type:      ct,
 		Year:      it.ProductionYear,
 		Rating:    it.CommunityRating,
 		Overview:  it.Overview,
@@ -454,6 +455,7 @@ func (s *Server) cardFromEmby(it mediaserver.CatalogItem, lib store.Library, rel
 		RelPath:   rel,
 		Path:      it.Path,
 		Episodes:  it.EpisodeCount,
+		Size:      s.catalogCardSize(ctx, lib.ID, rel, ct == "series"),
 		Added:     it.DateCreated,
 		InEmby:    true,
 		InLocal:   m.ID > 0,
@@ -600,7 +602,16 @@ func (s *Server) catalogFromLocal(ctx context.Context, libs []store.Library, lib
 	if end > total {
 		end = total
 	}
-	return cards[start:end], total
+	pageCards := cards[start:end]
+	// 体积只给当页这 30 张算。
+	//
+	// 台账查询要打 files 表，剧集还是一次前缀扫描；在分组阶段对全部卡片算一遍，
+	// 几千部的库打开海报墙就会从「秒开」变成「转圈」，而用户只看得见这一页。
+	for i := range pageCards {
+		pageCards[i].Size = s.catalogCardSize(ctx, pageCards[i].LibraryID, pageCards[i].RelPath,
+			pageCards[i].Type == "series")
+	}
+	return pageCards, total
 }
 
 // catalogImageOwner 在同一个作品的所有台账行里找「谁真的存了图」。
@@ -656,6 +667,41 @@ func catalogShowRoot(rel string) string {
 		}
 	}
 	return dir
+}
+
+// catalogCardSize 用本地文件台账算一部片的体积。
+//
+// 不用媒体服务器给的 Size：剧集（Series）条目在 Emby 里没有体积，只有单集
+// 才有，而海报墙要显示的是「整部剧一共多大」。files.size 是同步时从网盘带回来
+// 的原始字节数，电影取那一行，剧集按剧根前缀把各集加起来（前缀就是分组时用的
+// catalogShowRoot，两处口径一致，不会出现「卡片体积比详情里少几集」）。
+//
+// 查不到就返回 0，前端据此不显示 —— 摆一个「0 B」比空着更让人以为是坏数据。
+func (s *Server) catalogCardSize(ctx context.Context, libID int64, rel string, series bool) int64 {
+	if libID == 0 || strings.TrimSpace(rel) == "" {
+		return 0
+	}
+	rel = filepath.ToSlash(rel)
+	if !series {
+		f, ok, err := s.st.GetFileByRelPath(ctx, libID, rel)
+		if err != nil || !ok {
+			return 0
+		}
+		return f.Size
+	}
+	root := catalogShowRoot(rel)
+	if root == "" {
+		return 0
+	}
+	fs, err := s.st.ListFilesByPrefix(ctx, libID, root)
+	if err != nil {
+		return 0
+	}
+	var sum int64
+	for _, f := range fs {
+		sum += f.Size
+	}
+	return sum
 }
 
 func firstNonEmptyLocal(vals ...string) string {
@@ -772,7 +818,7 @@ func (s *Server) handleCatalogItem(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 		}
-		card = s.cardFromEmby(it, lib, rel, media)
+		card = s.cardFromEmby(ctx, it, lib, rel, media)
 	case "local":
 		mid, _ := strconv.ParseInt(id, 10, 64)
 		m, ok, err := s.st.GetMediaByID(ctx, mid)
@@ -791,7 +837,7 @@ func (s *Server) handleCatalogItem(w http.ResponseWriter, r *http.Request) {
 				break
 			}
 		}
-		card = s.cardFromMedia(m, lib)
+		card = s.cardFromMedia(ctx, m, lib)
 		if m.Kind == "series" {
 			all, _ := s.st.ListMediaAll(ctx, m.LibraryID)
 			root := catalogShowRoot(m.RelPath)
@@ -832,7 +878,7 @@ func (s *Server) handleCatalogItem(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-func (s *Server) cardFromMedia(m store.Media, lib store.Library) catalogCard {
+func (s *Server) cardFromMedia(ctx context.Context, m store.Media, lib store.Library) catalogCard {
 	c := catalogCard{
 		Key:       localKey(m.ID),
 		Name:      firstNonEmptyLocal(m.MetaTitle, m.Title),
@@ -849,6 +895,7 @@ func (s *Server) cardFromMedia(m store.Media, lib store.Library) catalogCard {
 		MediaID:   m.ID,
 		NFO:       strings.TrimSpace(m.NFOFile) != "",
 		SubState:  m.SubState,
+		Size:      s.catalogCardSize(ctx, m.LibraryID, m.RelPath, m.Kind == "series"),
 		Added:     m.UpdatedAt.Format(time.RFC3339),
 		InLocal:   true,
 		People:    splitComma(m.Cast),

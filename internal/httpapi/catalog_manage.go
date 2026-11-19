@@ -374,7 +374,7 @@ func (s *Server) handleCatalogUpdate(w http.ResponseWriter, r *http.Request) {
 	}
 
 	go s.refreshMediaDir(res.Lib, m.RelPath)
-	card := s.cardFromMedia(m, res.Lib)
+	card := s.cardFromMedia(ctx, m, res.Lib)
 	card.Key = req.Key
 	card.InEmby = res.Source == "emby"
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "item": card, "local": catalogLocalView(m)})

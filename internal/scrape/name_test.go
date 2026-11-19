@@ -46,6 +46,18 @@ func TestParse(t *testing.T) {
 		// 点分隔的同一种写法
 		{"剧集/Show.Episode.05.1080p.mkv", "Show", "", KindSeries, 1, 5},
 
+		// —— 花絮：属于第 0 季，绝不能刮成一部「制作特辑」电影 ——
+		// 以前这几个文件判成 movie，刮削就拿剧名去 TMDB 搜电影，搜到
+		// 《最后生还者制作特辑》，进度里显示「2 部作品」。
+		{"剧集/The Last of Us (2023)/Featurettes/S01 - Beyond the Game.strm",
+			"The Last of Us", "2023", KindSeries, 0, 0},
+		// 名字里的「Episode 6」说的是正片第 6 集，不是花絮编号，不能拿来当集号
+		{"剧集/The Last of Us (2023)/Featurettes/S02 - Neil Druckmann on Directing Episode 6.strm",
+			"The Last of Us", "2023", KindSeries, 0, 0},
+		// 写出来的 S00Exx 照旧认
+		{"剧集/The Last of Us (2023)/Specials/S00E40 - Joel's Journey to Season 2.strm",
+			"The Last of Us", "2023", KindSeries, 0, 40},
+
 		// —— 认不出来的：宁可留空 ——
 		{"电影/movie.mkv", "", "", KindMovie, 0, 0},
 		{"电影/1080p.mkv", "", "", KindMovie, 0, 0},

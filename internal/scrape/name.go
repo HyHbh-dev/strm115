@@ -179,6 +179,20 @@ func Parse(relPath string) Parsed {
 
 	// —— 1. 季集：先看文件名，再看目录 ——
 	season, episode, hasEp := findEpisode(stem)
+	// 花絮目录（Specials / Featurettes / Extras）里只认「写出来的」SxxExx：
+	// 「Neil Druckmann on Directing Episode 6」说的是正片第 6 集，不是这条花絮
+	// 的编号；按它编号会和真正的第 6 集撞车，在 Emby 里就是一集盖一集。
+	extra := inExtraDirs(dirs)
+	if extra {
+		// 花絮一律归第 0 季，集号只认「写出来的」那些：
+		// 「Neil Druckmann on Directing Episode 6」说的是正片第 6 集，不是这条
+		// 花絮的编号；按它编号会和真正的第 6 集撞车，在 Emby 里就是一集盖一集。
+		if _, e, ok := findExplicitEpisode(stem); ok && e > 0 {
+			season, episode, hasEp = 0, e, true
+		} else {
+			season, episode, hasEp = 0, 0, false
+		}
+	}
 	seasonFromDir := 0
 	if !hasEp || season == 0 {
 		// 目录里可能只有季号（.../Season 2/Some.Episode.mkv），集号在文件名里
@@ -254,16 +268,25 @@ func Parse(relPath string) Parsed {
 		out.Season = season
 		out.Episode = episode
 		out.HasEpisode = true
-	} else {
+	} else if extra {
+		// 花絮目录里没写集号的条目（`Featurettes/S01 - Beyond the Game`）：
+		// 它是这部剧的第 0 季，不是一部独立的电影。
+		//
+		// 以前这里落进 KindMovie，刮削就拿「The Last of Us 2023」当电影去搜，
+		// 搜到 TMDB 的《最后生还者制作特辑》，台账里凭空多出一部「影视」，
+		// 进度也显示「需要查询 2 部作品」。集号留 0：没有编号就不编。
+		out.Kind = KindSeries
+		out.Season = 0
+		out.HasEpisode = true
+		out.Episode = 0
+	} else if seasonFromDir > 0 {
 		// 目录里只有 Season 2 而文件名没有集号：仍按剧集处理，
 		// 集号留 0，交给后续按文件名里的 `EP05` 之类再认一次。
-		if seasonFromDir > 0 {
-			out.Kind = KindSeries
-			out.Season = seasonFromDir
-			out.HasEpisode = true
-		} else {
-			out.Kind = KindMovie
-		}
+		out.Kind = KindSeries
+		out.Season = seasonFromDir
+		out.HasEpisode = true
+	} else {
+		out.Kind = KindMovie
 	}
 
 	out.Title = strings.TrimSpace(out.Title)
@@ -335,6 +358,36 @@ func isExtraDir(name string) bool {
 		return true
 	}
 	return false
+}
+
+// inExtraDirs 判断这条路径是不是落在花絮目录下。
+func inExtraDirs(dirs []string) bool {
+	for _, d := range dirs {
+		if isExtraDir(d) {
+			return true
+		}
+	}
+	return false
+}
+
+// findExplicitEpisode 只认明确写出季集关系的写法：SxxExx / 1x02 / 第N季第N集，
+// 以及中文「第N集」—— 后者是编号本身，不是标题里顺嘴提到的集数。
+//
+// 花絮文件名里的英文裸集号（"on Directing Episode 6"）不可信，不走这条。
+func findExplicitEpisode(s string) (season, episode int, ok bool) {
+	if m := reSeasonEpisode.FindStringSubmatch(s); m != nil {
+		return atoi(m[1]), atoi(m[2]), true
+	}
+	if m := reSeasonEpAlt.FindStringSubmatch(s); m != nil {
+		return atoi(m[1]), atoi(m[2]), true
+	}
+	if m := reCNSeasonEp.FindStringSubmatch(s); m != nil {
+		return num(m[1]), num(m[2]), true
+	}
+	if m := reCNEpisode.FindStringSubmatch(s); m != nil {
+		return 0, num(m[1]), true
+	}
+	return 0, 0, false
 }
 
 func findSeasonOnly(s string) (int, bool) {

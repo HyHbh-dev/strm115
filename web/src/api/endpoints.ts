@@ -382,6 +382,13 @@ export const api = {
       http.del('/catalog/item', { query: { key, purge: purge ? 1 : 0 }, timeout: 120_000 }),
     /** ✅ POST /api/catalog/scan 预览某个 115 目录里能加多少片 */
     scan: (body: unknown) => http.post('/catalog/scan', body, { timeout: 90_000 }),
+    /**
+     * ✅ POST /api/catalog/sizes 把每部 / 每集的体积写到 Emby 详情页。
+     *
+     * Emby 的界面没有「文件大小」这个位置，写的是标题下方那行 tagline，
+     * 所以后台要逐条读回来再整条写回去，条目多时慢，给足超时。
+     */
+    syncSizes: (body?: unknown) => http.post('/catalog/sizes', body ?? {}, { timeout: 180_000 }),
     /** ✅ POST /api/catalog/add 生成 .strm + 登记台账 + 自动刮削 */
     add: (body: unknown) => http.post('/catalog/add', body, { timeout: 120_000 }),
   },

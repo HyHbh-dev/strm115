@@ -35,6 +35,9 @@ type CatalogItem struct {
 	Episode         int      `json:"episode,omitempty"`
 	DateCreated     string   `json:"date_created,omitempty"`
 	EpisodeCount    int      `json:"episode_count,omitempty"`
+	// Taglines 是详情页标题下方那行宣传语。现在也用来放体积（Emby 的界面
+	// 没有「文件大小」这个位置，tagline 是唯一能写、各客户端都会显示的自由文本）。
+	Taglines []string `json:"taglines,omitempty"`
 	// People 只用于详情抽屉展示，列表里不拉（多一个大字段，整页响应会变大）。
 	People []string `json:"people,omitempty"`
 	// Cast 是带角色与头像的演员表。和 People 并存是因为 People 还被
@@ -68,6 +71,15 @@ type CatalogQuery struct {
 type CatalogPage struct {
 	Items []CatalogItem `json:"items"`
 	Total int           `json:"total"`
+}
+
+// TaglineWriter 是「能改写条目那行说明文字」的能力，做成可选接口。
+//
+// 只有需要它的场景才断言取用（比如把体积写到详情页），假实现和只读场景
+// 不必为一个用不到的方法补空实现。
+type TaglineWriter interface {
+	// SetTaglines 用给定内容整体替换条目的 taglines；传空切片即清空。
+	SetTaglines(ctx context.Context, id string, lines []string) error
 }
 
 // Catalog 由支持读条目的媒体服务器实现（目前是 Emby / Jellyfin）。

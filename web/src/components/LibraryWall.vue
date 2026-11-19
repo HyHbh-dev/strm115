@@ -168,6 +168,8 @@ let searchTimer: ReturnType<typeof setTimeout> | null = null
 
 /** 让 Emby 重扫绑定的库，再拉一遍墙面：加了片 / 改了 nfo 之后用这个。 */
 const syncing = ref(false)
+/** 「体积 → Emby」按钮的忙碌态，和上面的刷新/同步互不影响。 */
+const sizeBusy = ref(false)
 async function syncEmby() {
   syncing.value = true
   try {
@@ -183,8 +185,33 @@ async function syncEmby() {
   }
 }
 
+// 把体积写到 Emby 详情页。
+//
+// 为什么不在页面加载时自动做：一条要「读回来 + 整条写回去」两次请求，
+// 31 部片加四十多集就是一百多次往返。放手动触发，只在体积变了、或者
+// 刚在 Emby 里看不到数字时点一下。
+async function syncSizes() {
+  sizeBusy.value = true
+  try {
+    const r: any = await api.catalog.syncSizes({
+      library_id: libId.value || undefined,
+    })
+    const n = Number(r?.updated ?? 0)
+    if (n > 0) {
+      toast.success(`已写入 ${n} 个条目`, 'Emby 详情页标题下方会显示体积，刷新一下即可')
+    } else {
+      toast.success('都是最新的', '没有需要改写的条目')
+    }
+  } catch (e: any) {
+    toast.warning('写入失败', e?.message || '没连上媒体服务器')
+  } finally {
+    sizeBusy.value = false
+  }
+}
+
 async function load() {
   loading.value = true
+
   err.value = ''
   try {
     const r: any = await api.catalog.list({
@@ -649,6 +676,14 @@ onMounted(async () => {
           @click="syncEmby"
         >
           <AppIcon name="server" :size="14" />{{ syncing ? '同步中…' : '从 Emby 同步' }}
+        </button>
+        <button
+          class="btn btn-tertiary btn-sm"
+          title="把每部 / 每集的体积写到 Emby 详情页（标题下方那行）。Emby 界面没有「文件大小」这一项，只能写这里"
+          :disabled="sizeBusy"
+          @click="syncSizes"
+        >
+          <AppIcon name="file" :size="14" />{{ sizeBusy ? '写入中…' : '体积 → Emby' }}
         </button>
         <button class="btn btn-icon btn-sm" title="刷新" :disabled="loading" @click="load">
           <AppIcon name="refresh" :size="15" />

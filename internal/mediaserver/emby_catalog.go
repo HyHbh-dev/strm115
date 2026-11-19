@@ -9,6 +9,7 @@ package mediaserver
 //     等字段（不是零值，是压根没这个 key），排序和卡片都会空白。
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
@@ -17,7 +18,7 @@ import (
 	"strings"
 )
 
-const catalogFields = "Path,ProductionYear,Overview,CommunityRating,ImageTags,ProviderIds," +
+const catalogFields = "Path,ProductionYear,Overview,CommunityRating,ImageTags,ProviderIds,Taglines," +
 	"RunTimeTicks,Genres,DateCreated,ParentIndexNumber,IndexNumber,OriginalTitle," +
 	"SeriesName,SortName,RecursiveItemCount"
 
@@ -37,6 +38,7 @@ type embyRawItem struct {
 	ParentIndexNumber  int               `json:"ParentIndexNumber"`
 	IndexNumber        int               `json:"IndexNumber"`
 	Genres             []string          `json:"Genres"`
+	Taglines           []string          `json:"Taglines"`
 	ProviderIds        map[string]string `json:"ProviderIds"`
 	ImageTags          map[string]string `json:"ImageTags"`
 	BackdropImageTags  []string          `json:"BackdropImageTags"`
@@ -68,6 +70,7 @@ func (r embyRawItem) toCatalog() CatalogItem {
 		Season:          r.ParentIndexNumber,
 		Episode:         r.IndexNumber,
 		EpisodeCount:    r.RecursiveItemCount,
+		Taglines:        r.Taglines,
 		HasPoster:       r.ImageTags["Primary"] != "",
 		HasBackdrop:     len(r.BackdropImageTags) > 0,
 		IMDbID:          r.ProviderIds["Imdb"],
@@ -237,4 +240,74 @@ func (e *emby) Image(ctx context.Context, id, kind string, maxWidth int) ([]byte
 		ct = "image/jpeg"
 	}
 	return data, ct, nil
+}
+
+// SetTaglines 改写条目的 taglines —— Emby 详情页标题下方那一行。
+//
+// 为什么是「整条读回来、只换一个字段、再整条写回去」：Emby 4.10 的
+// POST /Items/{id} 只认完整 BaseItemDto，只发 {"Taglines": [...]} 会 400
+// （Value cannot be null / Parameter 'source'，原因看不出所以然）；
+// GET /Items?Ids= 给的是精简版（9~10 个字段），拿它回写同样 400。
+// 只有 /Users/{uid}/Items/{id} 返回的对象能原样提交。
+//
+// 其余字段一律用 RawMessage 原样带回去，不做 map[string]any 的往返：
+// RunTimeTicks 这种大整数经过 float64 再序列化，很容易变成 8.5964e10
+// 这种写法，运气不好就被服务器当成别的数值。
+//
+// 实测这条路径不动海报（ImageTags）、演员表（People）、播放记录（UserData）。
+func (e *emby) SetTaglines(ctx context.Context, id string, lines []string) error {
+	uid, err := e.adminUserID(ctx)
+	if err != nil {
+		return err
+	}
+	var dto map[string]json.RawMessage
+	q := url.Values{"Fields": {"People,Studios,Taglines"}}
+	if err := e.do(ctx, http.MethodGet,
+		"/Users/"+url.PathEscape(uid)+"/Items/"+url.PathEscape(id), q, &dto); err != nil {
+		return err
+	}
+	if len(dto) == 0 {
+		return fmt.Errorf("条目 %s 读不回来", id)
+	}
+	raw, err := json.Marshal(lines)
+	if err != nil {
+		return err
+	}
+	if dto == nil {
+		dto = map[string]json.RawMessage{}
+	}
+	dto["Taglines"] = raw
+	return e.doJSON(ctx, http.MethodPost, "/Items/"+url.PathEscape(id), dto)
+}
+
+// adminUserID 取一个用户 id 并缓存：/Users/Me 在 4.10 上直接 500，
+// 只能用 /Users 列表挑一个管理员。
+func (e *emby) adminUserID(ctx context.Context) (string, error) {
+	e.userMu.Lock()
+	defer e.userMu.Unlock()
+	if e.userID != "" {
+		return e.userID, nil
+	}
+	var users []struct {
+		ID     string `json:"Id"`
+		Policy struct {
+			IsAdministrator bool `json:"IsAdministrator"`
+		} `json:"Policy"`
+	}
+	if err := e.do(ctx, http.MethodGet, "/Users", nil, &users); err != nil {
+		return "", err
+	}
+	for _, u := range users {
+		if u.Policy.IsAdministrator && u.ID != "" {
+			e.userID = u.ID
+			return e.userID, nil
+		}
+	}
+	for _, u := range users {
+		if u.ID != "" {
+			e.userID = u.ID
+			return e.userID, nil
+		}
+	}
+	return "", fmt.Errorf("这台 %s 上没有任何用户", e.kind)
 }

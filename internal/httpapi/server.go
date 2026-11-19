@@ -404,6 +404,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/catalog/item", s.handleCatalogUpdate)
 	mux.HandleFunc("DELETE /api/catalog/item", s.handleCatalogDelete)
 	mux.HandleFunc("POST /api/catalog/scan", s.handleCatalogScan)
+	mux.HandleFunc("POST /api/catalog/sizes", s.handleSyncSizesToEmby)
 	mux.HandleFunc("POST /api/catalog/add", s.handleCatalogAdd)
 
 	// —— 消息通知 ——

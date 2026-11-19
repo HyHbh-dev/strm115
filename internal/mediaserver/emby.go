@@ -20,6 +20,12 @@ type emby struct {
 	base   string
 	apiKey string
 	hc     *http.Client
+
+	// 改条目（Post /Items/{id}）要先拿到一个用户 id：Emby 的条目读取接口是
+	// /Users/{uid}/Items/{id}，而 /Users/Me 在 4.10 上直接 500。取一次缓存住，
+	// 别为每个条目都问一遍 /Users。
+	userMu sync.Mutex
+	userID string
 }
 
 func newEmby(cfg Config) *emby {

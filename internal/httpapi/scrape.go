@@ -226,6 +226,10 @@ func (s *Server) refreshServerMetadata(lib store.Library) {
 		return
 	}
 	s.log.Info("已让媒体服务器重读元数据", "lib", lib.Name, "条目", n, "目录", len(paths))
+
+	// 体积走 tagline（Emby 没有「文件大小」这个显示位，详见 emby_size.go）。
+	// 放在最后：条目刷新会重读 nfo，先写完再推，免得被它盖掉。
+	s.syncSizesToEmbyInBackground(&lib)
 }
 
 func (s *Server) handleStartScrape(w http.ResponseWriter, r *http.Request) {

@@ -329,13 +329,14 @@ function shortDate(s?: string) {
 const drawer = ref(false)
 const detail = ref<Detail | null>(null)
 const detailLoading = ref(false)
-const showAllEp = ref(false)
+/** 每个季分类是否展开。默认每季先露 12 集，长剧不会一屏铺几百行。 */
+const expandedSeason = ref<Record<string, boolean>>({})
 
 async function openDetail(c: Card) {
   drawer.value = true
   detailLoading.value = true
   detail.value = null
-  showAllEp.value = false
+  expandedSeason.value = {}
   try {
     detail.value = (await api.catalog.item(c.key, source.value)) as Detail
   } catch (e: any) {
@@ -346,10 +347,58 @@ async function openDetail(c: Card) {
   }
 }
 
-const visibleEpisodes = computed(() => {
-  const all = detail.value?.episodes ?? []
-  return showAllEp.value ? all : all.slice(0, 12)
+/**
+ * 按季分类。之前是一串 104 条平铺，S1、S2 和 89 集特别篇混在一起，
+ * 想找某一季只能一路往下滚 —— 一集一个 SxxExx 前缀，看着都一样。
+ *
+ * 季号来自台账（Emby 的 ParentIndexNumber）。0 是特别篇/花絮，排在最后：
+ * 它是附加内容，不该把正季挤到下面去。
+ */
+type EpGroup = {
+  key: string
+  season: number
+  label: string
+  episodes: Episode[]
+  size: number
+}
+
+const epGroups = computed<EpGroup[]>(() => {
+  const eps = detail.value?.episodes ?? []
+  const bySeason = new Map<number, Episode[]>()
+  for (const ep of eps) {
+    const s = Number(ep.season ?? 0) || 0
+    const list = bySeason.get(s)
+    if (list) list.push(ep)
+    else bySeason.set(s, [ep])
+  }
+  const out: EpGroup[] = []
+  for (const [season, list] of bySeason) {
+    list.sort((a, b) => (a.episode ?? 0) - (b.episode ?? 0))
+    out.push({
+      key: `s${season}`,
+      season,
+      label: season === 0 ? '特别篇 / 花絮' : `第 ${season} 季`,
+      episodes: list,
+      size: list.reduce((n, e) => n + (e.size ?? 0), 0),
+    })
+  }
+  return out.sort((a, b) => {
+    if (a.season === 0) return 1
+    if (b.season === 0) return -1
+    return a.season - b.season
+  })
 })
+
+/** 每个分类默认露 12 集，点「展开」看全季 */
+const EP_PREVIEW = 12
+
+function seasonVisible(g: EpGroup): Episode[] {
+  return expandedSeason.value[g.key] ? g.episodes : g.episodes.slice(0, EP_PREVIEW)
+}
+
+function toggleSeason(g: EpGroup) {
+  expandedSeason.value = { ...expandedSeason.value, [g.key]: !expandedSeason.value[g.key] }
+}
 
 const imdbLink = computed(() => {
   const id = detail.value?.item?.imdb_id
@@ -964,27 +1013,38 @@ onMounted(async () => {
               </p>
 
               <template v-if="detail.episodes.length">
-                <h3 class="section-title">分集（{{ detail.episodes.length }}）</h3>
-                <div class="ep-list">
-                  <div v-for="(ep, i) in visibleEpisodes" :key="`${ep.rel_path}-${i}`" class="ep-row">
-                    <span class="mono ep-no">
-                      {{ ep.season ? `S${String(ep.season).padStart(2, '0')}` : '' }}{{ ep.episode ? `E${String(ep.episode).padStart(2, '0')}` : '' }}
-                    </span>
-                    <span class="truncate grow">{{ ep.name }}</span>
-                    <!-- 每集体积：右侧对齐成一列，扫一眼就能看出哪几集是高清/漏了 -->
-                    <span v-if="ep.size" class="ep-size mono">{{ fmtSize(ep.size) }}</span>
-                    <span v-if="ep.nfo" class="mini-tag">nfo</span>
-                    <span v-if="ep.sub_state === 'ok'" class="mini-tag ok">字幕</span>
+                <h3 class="section-title">
+                  分集（{{ detail.episodes.length }}）
+                  <span v-if="epGroups.length > 1" class="muted small">· {{ epGroups.length }} 个分类</span>
+                </h3>
+
+                <div v-for="g in epGroups" :key="g.key" class="ep-group">
+                  <div class="ep-group-head">
+                    <span class="ep-group-name">{{ g.label }}</span>
+                    <span class="muted small">{{ g.episodes.length }} 集</span>
+                    <span v-if="g.size" class="muted small mono">{{ fmtSize(g.size) }}</span>
+                    <span class="grow" />
+                    <button
+                      v-if="g.episodes.length > EP_PREVIEW"
+                      class="btn btn-sm btn-ghost"
+                      @click="toggleSeason(g)"
+                    >
+                      {{ expandedSeason[g.key] ? '收起' : `展开剩余 ${g.episodes.length - EP_PREVIEW} 集` }}
+                    </button>
+                  </div>
+                  <div class="ep-list">
+                    <div v-for="(ep, i) in seasonVisible(g)" :key="`${ep.rel_path}-${i}`" class="ep-row">
+                      <span class="mono ep-no">
+                        {{ ep.season ? `S${String(ep.season).padStart(2, '0')}` : '' }}{{ ep.episode ? `E${String(ep.episode).padStart(2, '0')}` : '' }}
+                      </span>
+                      <span class="truncate grow">{{ ep.name }}</span>
+                      <!-- 每集体积：右侧对齐成一列，扫一眼就能看出哪几集是高清/漏了 -->
+                      <span v-if="ep.size" class="ep-size mono">{{ fmtSize(ep.size) }}</span>
+                      <span v-if="ep.nfo" class="mini-tag">nfo</span>
+                      <span v-if="ep.sub_state === 'ok'" class="mini-tag ok">字幕</span>
+                    </div>
                   </div>
                 </div>
-                <button
-                  v-if="detail.episodes.length > 12"
-                  class="btn btn-sm btn-ghost"
-                  style="margin-top: 8px"
-                  @click="showAllEp = !showAllEp"
-                >
-                  {{ showAllEp ? '收起' : `展开全部 ${detail.episodes.length} 集` }}
-                </button>
               </template>
             </div>
 
@@ -1422,6 +1482,23 @@ onMounted(async () => {
   border: 1px solid var(--border);
   border-radius: var(--r-md);
   overflow: hidden;
+}
+/* 一个季分类：标题条 + 该季的分集列表 */
+.ep-group {
+  margin-bottom: 12px;
+}
+.ep-group-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+  margin-bottom: 6px;
+  border-radius: var(--r-sm);
+  background: var(--surface-secondary);
+}
+.ep-group-name {
+  font-size: 12.5px;
+  font-weight: 600;
 }
 .ep-row {
   display: flex;

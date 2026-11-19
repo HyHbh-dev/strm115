@@ -446,6 +446,15 @@ function onSubscribed() {
             {{ k.l }}
           </button>
           <span class="grow" />
+          <!-- 外链 / 详情页带季号进来时没有「锁定」，这里也留一个能取消的标记 -->
+          <button
+            v-if="!picked && res.season.value"
+            class="chip is-active"
+            title="取消季筛选，搜全部季"
+            @click="pickSeason(0)"
+          >
+            只看第 {{ res.season.value }} 季 · 取消
+          </button>
           <button
             v-for="s in SIZE_FILTERS"
             :key="s.v"

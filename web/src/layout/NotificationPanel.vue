@@ -184,8 +184,11 @@ function onItemClick(n: NotificationItem) {
   color: var(--muted);
   line-height: 1.5;
   word-break: break-word;
+  /* 正文里会带「未匹配：A、B、C」这种第二行；不留 pre-line 的话换行会被压成空格，
+     四行上限也是给这类明细留的 —— 两行只够显示一句数字。 */
+  white-space: pre-line;
   display: -webkit-box;
-  -webkit-line-clamp: 2;
+  -webkit-line-clamp: 4;
   -webkit-box-orient: vertical;
   overflow: hidden;
 }

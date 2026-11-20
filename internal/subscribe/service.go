@@ -49,6 +49,11 @@ type Deps struct {
 	// CalendarRefresh 重新从 TMDB 拉一部剧的集数集合并写回专有日历，返回集数。
 	// 由 httpapi 注入，避免 subscribe 反向依赖 Server。为 nil 时退回旧逻辑。
 	CalendarRefresh func(ctx context.Context, sub store.Subscription) (int, error)
+	// Notice 推一条通知（event, 标题, 正文）。为 nil 时静默。
+	//
+	// 订阅包不依赖 notify 实现：事件名和文案由 httpapi 决定，这里只负责
+	// 「什么时候值得打扰用户」—— 无源每 10 分钟就会重试一次，不节流会刷屏。
+	Notice func(event, title, content string)
 }
 
 // Service 是订阅轮询器。
@@ -60,6 +65,11 @@ type Service struct {
 	mu      sync.Mutex
 	busy    map[int64]bool
 	started bool
+
+	// 通知节流：key = 订阅 id + 事件名。无源/失败的检查间隔很短（10 分钟），
+	// 不去重的话同一集没源会一直推。
+	noticeMu   sync.Mutex
+	lastNotice map[string]time.Time
 }
 
 // New 构造轮询器。构造不会启动任何 goroutine，要显式 Start。
@@ -67,7 +77,8 @@ func New(st *store.Store, log *slog.Logger, dep Deps) *Service {
 	if log == nil {
 		log = slog.Default()
 	}
-	return &Service{st: st, log: log, dep: dep, busy: map[int64]bool{}}
+	return &Service{st: st, log: log, dep: dep, busy: map[int64]bool{},
+		lastNotice: map[string]time.Time{}}
 }
 
 // Start 起后台循环。重复调用是安全的（第二次直接返回）。
@@ -175,6 +186,10 @@ func (s *Service) CheckOne(parent context.Context, sub store.Subscription) (stri
 		s.log.Warn("订阅检查出错", "id", sub.ID, "title", sub.Title, "err", err, "fail", n)
 		s.mark(ctx, sub, time.Now().Add(backoffDuration(n)), sub.State,
 			"检查失败："+err.Error(), n)
+		// 只在真正出错时打扰用户，并且半小时内同一部剧只推一条：
+		// 网络抖动会连着出错，逐次推等于刷屏。
+		s.notice(sub, 30*time.Minute, "sub_fail",
+			"✕ 追更失败 · 《"+sub.Title+"》", err.Error())
 		return "", err
 	}
 	s.log.Info("订阅检查完成", "id", sub.ID, "title", sub.Title, "result", result)
@@ -319,6 +334,10 @@ func (s *Service) checkTV(ctx context.Context, sub store.Subscription,
 		o.Season, o.Episode = first.Season, first.Episode
 		msg := Describe(len(res.Items), o)
 		s.mark(ctx, sub, time.Now().Add(retryNoSource), store.SubWaiting, msg, 0)
+		// 老路径（没有专有日历）也要能推「无源」：否则用户只知道订阅在等，
+		// 不知道等的是哪一集、为什么没等到。
+		s.notice(sub, 3*time.Hour, "sub_no_source", "📭 追更无源 · 《"+sub.Title+"》",
+			fmt.Sprintf("S%02dE%02d · %s", first.Season, first.Episode, msg))
 		return msg, nil
 	}
 
@@ -411,6 +430,27 @@ func (s *Service) interval(ctx context.Context) time.Duration {
 		}
 	}
 	return 6 * time.Hour
+}
+
+// notice 推一条通知，并按「订阅 + 事件」节流。
+//
+// 为什么必须节流：无源的集每 10 分钟就会重试一次（资源通常在上线后几小时
+// 才陆续出现），不节流的话同一部剧一晚上能推上百条一模一样的消息，
+// 用户最后只能把通知关掉 —— 那比不推更糟。
+func (s *Service) notice(sub store.Subscription, every time.Duration, event, title, content string) {
+	if s.dep.Notice == nil {
+		return
+	}
+	key := fmt.Sprintf("%d:%s", sub.ID, event)
+	now := time.Now()
+	s.noticeMu.Lock()
+	if t, ok := s.lastNotice[key]; ok && now.Sub(t) < every {
+		s.noticeMu.Unlock()
+		return
+	}
+	s.lastNotice[key] = now
+	s.noticeMu.Unlock()
+	s.dep.Notice(event, title, content)
 }
 
 func (s *Service) mark(ctx context.Context, sub store.Subscription,

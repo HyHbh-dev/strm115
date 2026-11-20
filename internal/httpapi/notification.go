@@ -52,9 +52,15 @@ func defaultNotificationLink(event string) string {
 		return "/media-transfer"
 	case strings.HasPrefix(event, "sync_"):
 		return "/library"
+	case strings.HasPrefix(event, "sub_"):
+		// 订阅列表在「发现与订阅」的订网页签里，不是海报墙
+		return "/media-transfer?tab=subs"
 	}
 	switch event {
-	case "scrape_ok", "ingest", "subtitle_ok", "delete", "organize_ok":
+	case "scrape_ok", "subtitle_ok":
+		// 这两类要处理的都在「刮削与字幕」页签：刮削结果、每条的字母状态
+		return "/library?tab=scrape"
+	case "ingest", "delete", "organize_ok":
 		return "/library"
 	default:
 		return "/"

@@ -150,6 +150,17 @@ func (s *Server) runSubtitleJob(ctx context.Context, job *subtitleJob, lib store
 	fetcher := subtitle.NewFetcher(s.st, s.log)
 	// 只有真的写盘了的条目才要通知 Emby。跳过 / 失败 / 没字幕的一律不刷。
 	var changed []subtitleChange
+	// 无源（字幕站没有）、失效（有字幕但都对不上片源）、失败（下载/翻译出错）
+	// 各记一份名单：推送里只报数字的话，用户还得回列表一条条翻是哪几部。
+	var noSource, mismatch, failed []string
+	nameOf := func(m store.Media) string {
+		for _, s := range []string{m.MetaTitle, m.Title} {
+			if v := strings.TrimSpace(s); v != "" {
+				return v
+			}
+		}
+		return path.Base(m.RelPath)
+	}
 
 	var lastErr error
 	for idx, m := range items {
@@ -207,16 +218,19 @@ func (s *Server) runSubtitleJob(ctx context.Context, job *subtitleJob, lib store
 		switch {
 		case errors.Is(err, subtitle.ErrNoSubtitle):
 			m.SubState = "missing"
+			noSource = append(noSource, nameOf(m))
 			job.update(func(p *SubtitleProgress) { p.Missing++ })
 		case errors.Is(err, subtitle.ErrMismatch):
 			// 有字幕，但都是别的片的：单独报出来，别混进「失败」里 ——
 			// 这类条目用户还能自己去别处找字幕，不是我们挂了。
 			m.SubState = "mismatch"
+			mismatch = append(mismatch, nameOf(m))
 			job.update(func(p *SubtitleProgress) { p.Mismatch++ })
 			s.log.Warn("字幕与片源对不上", "rel", m.RelPath, "err", err)
 		case err != nil:
 			m.SubState = "failed"
 			lastErr = err
+			failed = append(failed, nameOf(m)+"（"+truncateRunes(err.Error(), 30)+"）")
 			job.update(func(p *SubtitleProgress) { p.Failed++ })
 			s.log.Warn("补字幕失败", "rel", m.RelPath, "err", err)
 		default:
@@ -272,8 +286,36 @@ func (s *Server) runSubtitleJob(ctx context.Context, job *subtitleJob, lib store
 		if p.Translated > 0 {
 			line += fmt.Sprintf(" · 其中翻译 %d", p.Translated)
 		}
+		// 数字后面补名单：这条推送的用处是「知道该去处理哪几部」，
+		// 只给计数的话还得回页面按状态筛一遍。
+		if s := nameList(noSource, 5); s != "" {
+			line += "\n无源：" + s
+		}
+		if s := nameList(mismatch, 3); s != "" {
+			line += "\n对不上片源：" + s
+		}
+		if s := nameList(failed, 3); s != "" {
+			line += "\n失败：" + s
+		}
 		s.pushEvent("subtitle_ok", notify.KindIngest, "💬 字幕补齐 · "+lib.Name, line)
 	}
+}
+
+// nameList 取前 limit 个名字拼一行，超出的用「等 N 部」收尾。
+// 名单可能上百条，全塞进推送既会被截断，也没人看。
+func nameList(names []string, limit int) string {
+	if len(names) == 0 {
+		return ""
+	}
+	head := names
+	if len(head) > limit {
+		head = head[:limit]
+	}
+	out := strings.Join(head, "、")
+	if len(names) > len(head) {
+		out += fmt.Sprintf(" 等 %d 部", len(names))
+	}
+	return out
 }
 
 // subtitleChange 是一条「确实写盘了」的字幕。

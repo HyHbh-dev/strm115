@@ -412,3 +412,20 @@ func openSubStore(t *testing.T) *store.Store {
 	t.Cleanup(func() { st.Close() })
 	return st
 }
+
+// TestNoticeThrottled 同一部剧的同类通知在窗口内只推一次。
+// 无源的集每 10 分钟就会重试，不节流的话一晚上能推上百条一样的消息。
+func TestNoticeThrottled(t *testing.T) {
+	var got []string
+	s := New(nil, nil, Deps{Notice: func(event, _, _ string) { got = append(got, event) }})
+	sub := store.Subscription{ID: 7, Title: "最后生还者"}
+
+	s.notice(sub, time.Hour, "sub_no_source", "t", "c")
+	s.notice(sub, time.Hour, "sub_no_source", "t", "c")
+	// 不同事件不互相影响
+	s.notice(sub, time.Hour, "sub_fail", "t", "c")
+
+	if len(got) != 2 || got[0] != "sub_no_source" || got[1] != "sub_fail" {
+		t.Fatalf("节流不对，实际推送 %v", got)
+	}
+}

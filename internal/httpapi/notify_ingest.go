@@ -57,14 +57,72 @@ func (s *Server) notifyScrapeDone(lib store.Library, job *scrape.Job, before map
 		if p.Phase != "done" {
 			return
 		}
-		s.pushEvent("scrape_ok", notify.KindIngest, "🏷 刮削完成 · "+lib.Name,
-			fmt.Sprintf("命中 %d · 未匹配 %d · 失败 %d", p.Matched, p.Unmatched, p.Failed))
+		s.pushEvent("scrape_ok", notify.KindIngest, "🏷 刮削完成 · "+lib.Name, scrapeNotice(p))
 		// before 为 nil 说明开跑前没读到台账，diff 出来的会是一整库 —— 宁可这次不推。
 		if before == nil || !s.eventOn("ingest") {
 			return
 		}
 		s.pushNewIngests(lib, before)
 	}()
+}
+
+// scrapeNotice 把一轮刮削拼成推送正文。
+//
+// 只报数字（「未匹配 3」）时用户没有任何抓手：不知道是哪三部，也不知道该改
+// 文件名还是该去 TMDB 补条目。带上名字之后，推送本身就是一份待办清单。
+func scrapeNotice(p scrape.Progress) string {
+	line := fmt.Sprintf("命中 %d · 未匹配 %d · 失败 %d", p.Matched, p.Unmatched, p.Failed)
+	if names := problemNames(p.UnmatchedItems, p.Unmatched, 5); names != "" {
+		line += "\n未匹配：" + names
+	}
+	if names := problemDetails(p.FailedItems, p.Failed, 3); names != "" {
+		line += "\n失败：" + names
+	}
+	return line
+}
+
+// problemNames 取前 limit 个片名，超出的用「等 N 部」收尾。
+func problemNames(items []scrape.ProblemItem, total, limit int) string {
+	if len(items) == 0 {
+		return ""
+	}
+	names := make([]string, 0, limit)
+	for _, it := range items {
+		if len(names) >= limit {
+			break
+		}
+		names = append(names, it.Name)
+	}
+	out := strings.Join(names, "、")
+	if total > len(names) {
+		out += fmt.Sprintf(" 等 %d 部", total)
+	}
+	return out
+}
+
+// problemDetails 给失败项带上原因：失败和未匹配不一样，用户需要知道是
+// 权限、路径还是网络问题，光看名字没法处理。
+func problemDetails(items []scrape.ProblemItem, total, limit int) string {
+	if len(items) == 0 {
+		return ""
+	}
+	parts := make([]string, 0, limit)
+	for _, it := range items {
+		if len(parts) >= limit {
+			break
+		}
+		reason := strings.TrimSpace(it.Reason)
+		if reason == "" {
+			parts = append(parts, it.Name)
+			continue
+		}
+		parts = append(parts, it.Name+"（"+truncateRunes(reason, 30)+"）")
+	}
+	out := strings.Join(parts, "、")
+	if total > len(parts) {
+		out += fmt.Sprintf(" 等 %d 部", total)
+	}
+	return out
 }
 
 // pushNewIngests 把「这一轮才出现的剧根」逐条推出去。

@@ -3,6 +3,7 @@ package subscribe
 import (
 	"context"
 	"fmt"
+	"strings"
 	"time"
 
 	"strm115/internal/store"
@@ -87,11 +88,18 @@ func (s *Service) checkCalendarGroup(parent context.Context, group []store.DueSu
 			s.missEpisode(ctx, it.Ep, time.Now().Add(time.Hour), msg)
 		}
 		s.log.Warn("订阅日历：搜索失败", "id", sub.ID, "title", sub.Title, "err", err)
+		s.notice(sub, 30*time.Minute, "sub_fail",
+			"✕ 追更失败 · 《"+sub.Title+"》", "搜索资源出错："+err.Error())
 		return
 	}
 
 	opt := PickOptions{Quality: sub.Quality, MinSize: sub.MinSize, MaxSize: sub.MaxSize}
 	hits := make([]calendarHit, 0, len(group))
+	// 这一轮没搜到资源的集：循环结束后汇总成一条「追更无源」推送。
+	// 只推集号太冷，带上 Pick 给出的原因（搜到几条、卡在画质还是体积），
+	// 用户才知道该放低画质还是干脆换片源。
+	var missed []string
+	var missWhy string
 	for _, it := range group {
 		if len(hits) >= maxCatchUp {
 			// 一轮最多补 3 集，剩下的留到下一轮（下一分钟就是下一轮）。
@@ -102,13 +110,23 @@ func (s *Service) checkCalendarGroup(parent context.Context, group []store.DueSu
 		o.Season, o.Episode = it.Ep.Season, it.Ep.Episode
 		hit := Pick(res.Items, o)
 		if hit == nil {
-			s.missEpisode(ctx, it.Ep, time.Now().Add(calendarRetry), Describe(len(res.Items), o))
+			why := Describe(len(res.Items), o)
+			s.missEpisode(ctx, it.Ep, time.Now().Add(calendarRetry), why)
+			missed = append(missed, fmt.Sprintf("S%02dE%02d", it.Ep.Season, it.Ep.Episode))
+			missWhy = why
 			continue
 		}
 		hits = append(hits, calendarHit{
 			ep: it.Ep, uri: URI(*hit),
 			tve: tmdb.TVEpisode{Season: it.Ep.Season, Episode: it.Ep.Episode},
 		})
+	}
+	if len(missed) > 0 {
+		body := strings.Join(missed, "、")
+		if missWhy != "" {
+			body += "\n" + missWhy
+		}
+		s.notice(sub, 3*time.Hour, "sub_no_source", "📭 追更无源 · 《"+sub.Title+"》", body)
 	}
 	if len(hits) == 0 {
 		return
@@ -128,6 +146,8 @@ func (s *Service) checkCalendarGroup(parent context.Context, group []store.DueSu
 			s.missEpisode(ctx, h.ep, time.Now().Add(calendarRetry), msg)
 		}
 		s.log.Warn("订阅日历：提交离线失败", "id", sub.ID, "err", err)
+		s.notice(sub, 30*time.Minute, "sub_fail",
+			"✕ 追更失败 · 《"+sub.Title+"》", "提交离线失败："+err.Error())
 		return
 	}
 

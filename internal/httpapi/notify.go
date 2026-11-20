@@ -19,7 +19,7 @@ const (
 	// settingNotifyEventsVersion 标记「这份订阅清单是哪个版本存的」。
 	// 只用来判断要不要把新事件补进去，值本身没有业务含义。
 	settingNotifyEventsVersion = "notify_events_version"
-	notifyEventsVersion        = "3"
+	notifyEventsVersion        = "4"
 )
 
 // notifyEventLabels 事件清单。json tag 不能省：前端按 id/label 渲染勾选框，
@@ -45,6 +45,8 @@ var notifyEventLabels = []struct {
 	{"subtitle_ok", "字幕补齐", "整库补字幕跑完推一条：新增、翻译、无源、失败"},
 	{"delete", "删除", "从海报墙或网盘删片时推一条（本地索引 / 网盘源文件 / Emby 条目）"},
 	{"account_expired", "账号登录失效", "网盘账号掉登录时推一条，并附一张能直接扫的登录二维码"},
+	{"sub_no_source", "追更无源", "已播出的集搜不到资源时推一条：哪部剧、哪几集没源"},
+	{"sub_fail", "追更失败", "检查订阅或提交离线出错时推一条，带上失败原因"},
 }
 
 // notifySecretPaths 是配置里不允许回传给浏览器的字段。
@@ -163,6 +165,9 @@ var notifyEventsSinceV2 = []string{
 // notifyEventsSinceV3 是第三批：账号掉登录时推二维码。
 var notifyEventsSinceV3 = []string{"account_expired"}
 
+// notifyEventsSinceV4 是第四批：追更的无源 / 失败。
+var notifyEventsSinceV4 = []string{"sub_no_source", "sub_fail"}
+
 // migrateNotifyEvents 把新增事件补进「已经存过订阅」的配置。
 //
 // 不做这一步会出现一个很难自证的状况：老用户升级后，界面上十一个事件里六个是
@@ -196,6 +201,9 @@ func (s *Server) migrateNotifyEvents(ctx context.Context) {
 	}
 	if from < 3 {
 		since = append(since, notifyEventsSinceV3...)
+	}
+	if from < 4 {
+		since = append(since, notifyEventsSinceV4...)
 	}
 
 	seen := map[string]bool{}

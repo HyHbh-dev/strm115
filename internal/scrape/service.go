@@ -94,6 +94,38 @@ type Progress struct {
 	Err        string    `json:"err"`
 	StartedAt  time.Time `json:"started_at"`
 	FinishedAt time.Time `json:"finished_at"`
+
+	// UnmatchedItems / FailedItems 是本轮「没匹配上」和「出错」的明细。
+	//
+	// 通知里只报「未匹配 3 部」等于没说：用户还得回页面一条条找是哪三部。
+	// 带上名字，推送里就能直接看出该改哪个文件名、该给哪部片补 TMDB 条目。
+	// 只留前 20 条：整库首刮可能有几百条，全带上会把消息撑爆，也没有意义。
+	UnmatchedItems []ProblemItem `json:"unmatched_items,omitempty"`
+	FailedItems    []ProblemItem `json:"failed_items,omitempty"`
+}
+
+// ProblemItem 是一条「没刮好」的条目。Name 是能认出来的片名，认不出就用路径最后一段。
+type ProblemItem struct {
+	Name   string `json:"name"`
+	Rel    string `json:"rel,omitempty"`
+	Reason string `json:"reason,omitempty"`
+}
+
+// problemListCap 是明细列表的上限。
+const problemListCap = 20
+
+func (p *Progress) addUnmatched(name, rel, reason string) {
+	p.Unmatched++
+	if len(p.UnmatchedItems) < problemListCap {
+		p.UnmatchedItems = append(p.UnmatchedItems, ProblemItem{Name: name, Rel: rel, Reason: reason})
+	}
+}
+
+func (p *Progress) addFailed(name, rel, reason string) {
+	p.Failed++
+	if len(p.FailedItems) < problemListCap {
+		p.FailedItems = append(p.FailedItems, ProblemItem{Name: name, Rel: rel, Reason: reason})
+	}
 }
 
 // Job 是一次刮削任务。
@@ -394,15 +426,20 @@ func (s *Service) run(ctx context.Context, j *Job, lib store.Library, opt Option
 		}
 
 		k := keyOf(it.parsed)
+		// 通知里要能认出是哪一条：有片名就用片名，没有就退回文件名。
+		label := strings.TrimSpace(it.parsed.Title)
+		if label == "" {
+			label = path.Base(it.file.RelPath)
+		}
 		switch {
 		case it.parsed.Title == "":
 			m.Status = "unmatched"
 			m.Message = "文件名里没有可用的片名"
-			j.update(func(p *Progress) { p.Unmatched++ })
+			j.update(func(p *Progress) { p.addUnmatched(label, it.file.RelPath, m.Message) })
 		case groupErr[k] != "":
 			m.Status = "error"
 			m.Message = groupErr[k]
-			j.update(func(p *Progress) { p.Failed++ })
+			j.update(func(p *Progress) { p.addFailed(label, it.file.RelPath, groupErr[k]) })
 		default:
 			if meta, ok := metas[k]; ok {
 				// 类型纠偏只做「安全」的那一半：元数据说是电影就按电影写；
@@ -422,7 +459,7 @@ func (s *Service) run(ctx context.Context, j *Job, lib store.Library, opt Option
 			} else {
 				m.Status = "unmatched"
 				m.Message = "TMDB 里没找到足够接近的结果"
-				j.update(func(p *Progress) { p.Unmatched++ })
+				j.update(func(p *Progress) { p.addUnmatched(label, it.file.RelPath, m.Message) })
 			}
 		}
 
@@ -431,7 +468,7 @@ func (s *Service) run(ctx context.Context, j *Job, lib store.Library, opt Option
 		if err := s.writeArtifacts(ctx, root, metas[k], &m, it, opt, done); err != nil {
 			m.Status = "error"
 			m.Message = err.Error()
-			j.update(func(p *Progress) { p.Failed++ })
+			j.update(func(p *Progress) { p.addFailed(label, it.file.RelPath, err.Error()) })
 			attrs := []any{"rel", it.file.RelPath, "err", err}
 			if hint := writeHint(err, root); hint != "" {
 				attrs = append(attrs, "hint", hint)

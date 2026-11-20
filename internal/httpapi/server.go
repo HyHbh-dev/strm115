@@ -233,6 +233,11 @@ func New(d Deps) *Server {
 		CalendarRefresh: func(ctx context.Context, sub store.Subscription) (int, error) {
 			return s.materializeCalendar(ctx, sub, nil, s.tmdbClient(ctx))
 		},
+		// 追更的无源 / 失败推一条。走 pushEvent，所以站内信箱里也能翻到，
+		// 点进去落在「发现与订阅」的订阅列表。
+		Notice: func(event, title, content string) {
+			s.pushEvent(event, notify.KindSystem, title, content)
+		},
 	})
 	// 用可取消的 ctx 启动：Close() 要能停掉这个 goroutine，
 	// 否则容器重启 / 测试收尾时它还在后台扫库。

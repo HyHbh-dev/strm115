@@ -71,7 +71,11 @@ watch(
 
     <!-- 两个标签都保持「单独打开也能用」：各自有自己的库选择与筛选，
          每次切换重新挂载会重新拉一遍数据，刮削完切回来就是新的。 -->
-    <LibraryWall v-if="tab === 'wall'" @go-scrape="tab = 'scrape'" />
+    <LibraryWall
+      v-if="tab === 'wall'"
+      :initial-q="String(route.query.q || '')"
+      @go-scrape="tab = 'scrape'"
+    />
     <ScrapeConsole v-else @go-wall="tab = 'wall'" />
   </div>
 </template>

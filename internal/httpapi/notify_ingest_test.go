@@ -18,6 +18,7 @@ import (
 	"testing"
 	"time"
 
+	"strm115/internal/scrape"
 	"strm115/internal/store"
 )
 
@@ -220,5 +221,52 @@ func TestPosterPathFindsReleaseFolderPoster(t *testing.T) {
 	_, _, poster := ingestText(root, rows, nil)
 	if poster != abs {
 		t.Fatalf("应返回海报绝对路径 %q，实际 %q", abs, poster)
+	}
+}
+
+// TestScrapeNotice 钉住刮削推送的正文：只报数字等于没说，必须带上哪几部。
+func TestScrapeNotice(t *testing.T) {
+	p := scrape.Progress{
+		Matched: 40, Unmatched: 3, Failed: 1,
+		UnmatchedItems: []scrape.ProblemItem{
+			{Name: "最后生还者"}, {Name: "繁花"}, {Name: "空枪"},
+		},
+		FailedItems: []scrape.ProblemItem{
+			{Name: "沙丘2", Reason: "写 nfo 失败: permission denied"},
+		},
+	}
+	got := scrapeNotice(p)
+	for _, want := range []string{"命中 40", "未匹配：最后生还者、繁花、空枪", "失败：沙丘2（写 nfo 失败"} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("正文缺少 %q：\n%s", want, got)
+		}
+	}
+
+	// 没有明细时退回纯数字，不能多出空行
+	plain := scrapeNotice(scrape.Progress{Matched: 2})
+	if plain != "命中 2 · 未匹配 0 · 失败 0" {
+		t.Fatalf("纯数字正文不对：%q", plain)
+	}
+}
+
+// TestProblemNamesCapped 名单要截断，否则整库首刮会把推送撑爆。
+func TestProblemNamesCapped(t *testing.T) {
+	items := make([]scrape.ProblemItem, 0, 8)
+	for _, n := range []string{"A", "B", "C", "D", "E", "F", "G", "H"} {
+		items = append(items, scrape.ProblemItem{Name: n})
+	}
+	got := problemNames(items, 8, 5)
+	if !strings.HasPrefix(got, "A、B、C、D、E") || !strings.Contains(got, "等 8 部") {
+		t.Fatalf("截断不对：%q", got)
+	}
+}
+
+// TestNameList 字幕推送的名单同款截断。
+func TestNameList(t *testing.T) {
+	if got := nameList(nil, 3); got != "" {
+		t.Fatalf("空名单应返回空串，实际 %q", got)
+	}
+	if got := nameList([]string{"甲", "乙", "丙", "丁"}, 2); got != "甲、乙 等 4 部" {
+		t.Fatalf("截断不对：%q", got)
 	}
 }

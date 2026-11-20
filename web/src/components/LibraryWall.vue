@@ -121,6 +121,14 @@ const PAGE_SIZE = 30
 // 墙上看不到想要的片，直接跳到旁边那个标签去刮，不用先退出页面再点侧栏。
 const emit = defineEmits<{ 'go-scrape': [] }>()
 
+/**
+ * 通知点进来时要落到「某部片」上。
+ *
+ * 「刮削完成 · 未匹配 3 部」这类推送只看名字还是得自己找，所以链接带上
+ * ?q=片名：开着这一页也能直接过滤到那部片，不用重新输关键词。
+ */
+const props = withDefaults(defineProps<{ initialQ?: string }>(), { initialQ: '' })
+
 /* ---------------- 列表状态 ---------------- */
 const loading = ref(false)
 const err = ref('')
@@ -262,6 +270,16 @@ function nextPage() {
     void load()
   }
 }
+
+// 通知（或外链）带着新的 ?q= 进来时跟着换，避免停在上一部片上。
+watch(
+  () => props.initialQ,
+  (v) => {
+    const q = String(v || '').trim()
+    if (!q || q === search.value) return
+    search.value = q
+  },
+)
 
 watch(search, () => {
   if (searchTimer) clearTimeout(searchTimer)
@@ -683,6 +701,8 @@ async function submitAdd() {
 }
 
 onMounted(async () => {
+  // 有预填关键词时先写进搜索框再 load：省掉一次空查询。
+  if (props.initialQ) search.value = props.initialQ
   await load()
   try {
     const list: any = await api.libraries.list()

@@ -27,6 +27,8 @@ import { loadSubsIndex, subIdOf, subsVersion } from '@/stores/subscriptions'
 import { fmtSize, KIND_FILTERS, SIZE_FILTERS, useResSearch } from '@/composables/useResSearch'
 import type { ResItem, ResResult } from '@/composables/useResSearch'
 import { use115Share } from '@/composables/use115Share'
+import { loadResSearchSnapshot, saveResSearchSnapshot, clearResSearchSnapshot } from '@/stores/resSearchCache'
+import type { ResPickedSnapshot } from '@/stores/resSearchCache'
 import { copyText } from '@/utils/format'
 
 /**
@@ -37,8 +39,15 @@ import { copyText } from '@/utils/format'
  * 用 runId 而不是 watch(initialQ)：同一部片连点两次也要能重新搜。
  */
 const props = withDefaults(
-  defineProps<{ initialQ?: string; initialEn?: string; initialSeason?: number; runId?: number }>(),
-  { initialQ: '', initialEn: '', initialSeason: 0, runId: 0 },
+  defineProps<{
+    initialQ?: string
+    initialEn?: string
+    initialSeason?: number
+    runId?: number
+    /** 父级的右栏详情是否开着：开着时「返回」先把面板关掉，再退页码 */
+    detailOpen?: boolean
+  }>(),
+  { initialQ: '', initialEn: '', initialSeason: 0, runId: 0, detailOpen: false },
 )
 
 /**
@@ -52,6 +61,10 @@ const emit = defineEmits<{
     e: 'open-detail',
     t: { type?: string; tmdbId?: string | number; q?: string; year?: string | number },
   ): void
+  /** 本页已经退无可退（还在第 1 页），交给父级做真正的路由后退 */
+  (e: 'back'): void
+  /** 「返回」在最前面那一步：把右栏详情收起来 */
+  (e: 'close-detail'): void
 }>()
 
 const keyword = ref('')
@@ -60,24 +73,15 @@ const showEn = ref(false)
 
 // 「先认片、再搜资源」：picked 是用户从 TMDB 候选里锁定的那部；
 // pickerShown 控制候选面板显隐，pickerRef 用来预填关键词并触发查询。
-// 这里本地声明一份和 TitlePicker 一致的候选结构，避免跨 .vue import 类型。
-interface TitleHit {
-  id: number
-  kind: string
-  title: string
-  original: string
-  year: string
-  poster: string
-  vote: number
-  overview: string
-  /** tmdb / douban —— 豆瓣条目没有 TMDB id，详情页只能按片名认 */
-  source?: 'tmdb' | 'douban'
-}
+// 结构直接复用快照里的那份（字段一致），刷新后能原样还原「锁定的是哪部片」。
+type TitleHit = ResPickedSnapshot
 const picked = ref<TitleHit | null>(null)
 const pickerShown = ref(false)
 const pickerRef = ref<InstanceType<typeof TitlePicker> | null>(null)
 
 const res = useResSearch()
+/** 结果列表顶部：翻页 / 返回时把视野带回来用 */
+const listTop = ref<HTMLElement | null>(null)
 
 /**
  * 这部剧有哪些季 —— 用来画「全部季 / 第1季 / 第2季」那一排按钮。
@@ -270,6 +274,120 @@ function onSkip(q: string) {
   res.run({ q, en: en.value, refresh: true })
 }
 
+// ── 上一次搜索的现场 ────────────────────────────────────────────────
+//
+// 搜索页以前只靠 KeepAlive 保状态：侧栏里来回点没问题，但手动搜索不会把
+// 关键词写进地址，所以只要刷新一次（或者换个标签页进来），落地就是一屏空白
+// 的「新的搜索页」—— 片名要重敲、刚才翻到的第 7 页也得重翻。
+//
+// 现在把整份现场（关键词 / 锁定的片 / 季·来源·体积筛选 / 页码 / 结果）
+// 存进 localStorage，进页面先还原；地址里带了 q 的那种入口照旧重新搜一遍，
+// 它本来就是要看新的那一部。
+/** 这份结果是几点搜出来的。快照里的 at 存的就是它，「接上次搜索 · N 分钟前」按它算 */
+const resultAt = ref(0)
+/** 本次进页面是「接上次搜索」还是刚搜的（刚搜的不需要那句提示） */
+const restored = ref(false)
+/** 还原进来的那份 result，用来判断「这是还原的还是用户新搜的」 */
+let restoredResult: ResResult | null = null
+/** 还原过程中不要回写快照，否则会把页码写回第 1 页 */
+let hydrating = false
+
+function restoreLastSearch() {
+  // 地址里带着 q 的入口（外链、详情页「找资源」）本来就要看新的那一部，
+  // 先还原再被覆盖只会闪一下旧结果，直接跳过。
+  if (props.initialQ.trim()) return
+  const snap = loadResSearchSnapshot()
+  if (!snap || !snap.result) return
+
+  hydrating = true
+  keyword.value = snap.keyword || ''
+  en.value = snap.en || ''
+  showEn.value = !!snap.showEn || !!snap.en
+  picked.value = snap.picked
+  seasonNums.value = snap.seasonNums ?? []
+  res.kind.value = snap.kind || ''
+  res.minSize.value = snap.minSize || 0
+  res.season.value = snap.season || 0
+  res.result.value = snap.result
+  restoredResult = snap.result
+  resultAt.value = snap.at
+  restored.value = true
+  hydrating = false
+
+  // 页码必须等 useResSearch 里「筛选条件一变就回第 1 页」的那个 watch flush 完
+  // 再写回，否则刚还原就被重置成 1 —— 用户永远回不到刚才那一页。
+  // 中间如果已经跑了一次新搜索（地址里带 q），就不要再动它的页码。
+  nextTick(() => {
+    if (res.result.value !== snap.result) return
+    res.page.value = Math.min(Math.max(1, snap.page || 1), res.totalPages.value)
+  })
+}
+
+restoreLastSearch()
+
+/**
+ * 现场一变就存（合并 250ms 内的连续变化：一次翻页会同时动页码和列表）。
+ * 搜索失败 / 还没搜过时不写，免得一次网络抽风把上一次的好结果冲掉。
+ */
+let saveTimer: ReturnType<typeof setTimeout> | undefined
+watch(
+  [keyword, en, showEn, picked, seasonNums, res.result, res.page, res.kind, res.minSize, res.season],
+  () => {
+    if (hydrating) return
+    if (!res.result.value) return
+    if (saveTimer) clearTimeout(saveTimer)
+    saveTimer = setTimeout(() => {
+      const result = res.result.value
+      if (!result) return
+      // 换了一份结果（用户真搜过）就把「接上次搜索」摘掉，并把时间改到这一刻；
+      // 还在这份结果上翻页 / 改筛选时，时间保持原样，免得越看越显示「刚刚」。
+      if (result !== restoredResult) {
+        restored.value = false
+        restoredResult = result
+        resultAt.value = Date.now()
+      }
+      saveResSearchSnapshot(
+        {
+          keyword: keyword.value,
+          en: en.value,
+          showEn: showEn.value,
+          picked: picked.value,
+          seasonNums: seasonNums.value,
+          season: res.season.value,
+          kind: res.kind.value,
+          minSize: res.minSize.value,
+          page: res.page.value,
+          result,
+        },
+        resultAt.value,
+      )
+    }, 250)
+  },
+)
+
+/** 还原来的结果要说明一句，不然用户以为「刚搜过、怎么 0ms 就有结果」 */
+const restoredNote = computed(() => {
+  if (!restored.value || !resultAt.value) return ''
+  const mins = Math.floor((Date.now() - resultAt.value) / 60000)
+  const when =
+    mins < 1 ? '刚刚' : mins < 60 ? `${mins} 分钟前` : mins < 1440 ? `${Math.floor(mins / 60)} 小时前` : `${Math.floor(mins / 1440)} 天前`
+  return `接上次搜索 · ${when}`
+})
+
+/** 清掉现场，回到空白搜索页（想从头搜的时候用） */
+function clearLastSearch() {
+  clearResSearchSnapshot()
+  restored.value = false
+  resultAt.value = 0
+  restoredResult = null
+  picked.value = null
+  seasonNums.value = []
+  keyword.value = ''
+  en.value = ''
+  showEn.value = false
+  res.reset()
+}
+
 // 外部带着关键词跳进来：直接搜，不弹候选（那边已经认过片了）
 //
 // immediate 不能省：从影视详情页、「发现与订阅」或外链第一次进搜索页时，
@@ -354,6 +472,33 @@ function pickKind(v: string) {
   res.kind.value = v
 }
 
+/**
+ * 页面左上角那颗「返回」。
+ *
+ * 为什么不是直接调 router.back()：浏览器的返回键退的是**路由**，用户在这里
+ * 翻到第 3 页、点了个结果、或者只是想让列表往回走一屏，按返回却被扔回
+ * 「发现与订阅」—— 看起来就像「返回去错了页面」。
+ *
+ * 所以这颗按钮先在本页里退：翻过页就退回上一页结果；已经在第一页（或者
+ * 压根没搜过）才交回父级去做真正的路由后退。
+ */
+function goBack() {
+  // 一、右栏详情开着：先收面板，退回结果列表
+  if (props.detailOpen) {
+    emit('close-detail')
+    return
+  }
+  // 二、翻过页：退回上一页结果
+  if (res.page.value > 1) {
+    res.prevPage()
+    // 退页后把列表顶部带回视野：不然还停在上一页末尾的位置，看着像没动
+    listTop.value?.scrollIntoView({ block: 'start', behavior: 'smooth' })
+    return
+  }
+  // 三、已经在第一页：交给父级做真正的路由后退
+  emit('back')
+}
+
 // 模板 @click 直接绑 copy，保留名字；剪贴板与提示统一走 copyText。
 async function copy(text?: string) {
   if (!text) {
@@ -401,7 +546,16 @@ function onSubscribed() {
     <div class="panel search-hero">
       <div class="col" style="gap: 12px">
         <div>
-          <h2 style="font-size: 18px">资源搜索</h2>
+          <div class="row" style="gap: 10px; align-items: center">
+            <button
+              class="btn btn-sm btn-tertiary"
+              title="退回上一页结果；已经在第一页就回上一个菜单"
+              @click="goBack"
+            >
+              <AppIcon name="chevronLeft" :size="14" />返回
+            </button>
+            <h2 style="font-size: 18px">资源搜索</h2>
+          </div>
           <p class="muted small" style="margin-top: 4px">
             TG 公开频道 + 种子站并发检索。输入中文片名即可，会自动用 TMDB 换英文名再搜；
             一次搜全部来源，下面的切换只是筛选，不会重新联网。
@@ -520,6 +674,7 @@ function onSubscribed() {
       </span>
       <span v-if="res.lookupNote.value" class="badge badge-info">{{ res.lookupNote.value }}</span>
       <span v-if="res.cachedNote.value" class="badge">{{ res.cachedNote.value }}</span>
+      <span v-if="restoredNote" class="badge badge-info">{{ restoredNote }}</span>
       <span class="muted small">耗时 {{ res.result.value.took_ms }}ms</span>
     </div>
 
@@ -536,6 +691,14 @@ function onSubscribed() {
       <template #actions>
         <button v-if="res.result.value" class="btn btn-sm btn-tertiary" :disabled="res.loading.value" @click="rerun">
           <AppIcon name="refresh" :size="14" />重搜
+        </button>
+        <button
+          v-if="res.result.value"
+          class="btn btn-sm btn-ghost"
+          title="清掉上一次的搜索结果，回到空白搜索页"
+          @click="clearLastSearch"
+        >
+          <AppIcon name="close" :size="14" />清空
         </button>
       </template>
 
@@ -573,7 +736,7 @@ function onSubscribed() {
         <div v-for="i in 5" :key="i" class="skeleton" style="height: 58px; border-radius: var(--r-sm)" />
       </div>
 
-      <div v-else class="col" style="gap: 8px">
+      <div v-else ref="listTop" class="col" style="gap: 8px">
         <div
           v-for="r in res.pagedItems.value"
           :key="r.source_key + r.title"

@@ -35,6 +35,38 @@ var tgHTMLEscaper = strings.NewReplacer("&", "&amp;", "<", "&lt;", ">", "&gt;")
 // 只有传图这一条放宽：多花十几秒能换来「封面稳定带上」。
 const photoUploadTimeout = 45 * time.Second
 
+// Telegram 的重试节奏。
+//
+// 家用线路到 api.telegram.org 的偶发失败几乎都是「握手超时 / 连接被重置」这类
+// 一两秒内自己会好的错误（出口节点抖动、运营商掐 TLS）。一条「离线下载完成」
+// 丢掉就找不回来了，所以宁可多等几秒也要再试两次。只重试传输层错误和
+// 502/503/504，4xx（token 错、chat 不存在）重试多少次都是同一个结果。
+var tgBackoff = []time.Duration{800 * time.Millisecond, 2500 * time.Millisecond}
+
+const tgAttempts = 3
+
+// tgRetry 按 tgBackoff 重试一次 Telegram 请求，返回最后一次的结果。
+//
+// ctx 被取消（调用方超时 / 关机）时立刻停止，不会把重试拖过调用方的 deadline。
+func tgRetry(ctx context.Context, attempt func() ([]byte, int, error)) ([]byte, int, error) {
+	var (
+		body   []byte
+		status int
+		err    error
+	)
+	for i := 0; i < tgAttempts; i++ {
+		if i > 0 && !sleepCtx(ctx, tgBackoff[min(i-1, len(tgBackoff)-1)]) {
+			break
+		}
+		body, status, err = attempt()
+		if err == nil && status != http.StatusBadGateway &&
+			status != http.StatusServiceUnavailable && status != http.StatusGatewayTimeout {
+			return body, status, nil
+		}
+	}
+	return body, status, err
+}
+
 // withTimeout 给 Doer 放宽超时。
 //
 // 只在拿到 *http.Client 时生效（生产与测试都是），其它实现原样返回 ——
@@ -56,7 +88,9 @@ func (ch telegramChannel) Send(ctx context.Context, cfg *Config, do Doer, m Mess
 		"text":       tgHTMLEscaper.Replace(m.Text()),
 		"parse_mode": "HTML",
 	}
-	body, status, err := postJSON(ctx, do, to, payload, nil)
+	body, status, err := tgRetry(ctx, func() ([]byte, int, error) {
+		return postJSON(ctx, do, to, payload, nil)
+	})
 	if err != nil {
 		return fmt.Errorf("telegram: %s", sanitizeErr(err))
 	}
@@ -92,7 +126,9 @@ func (ch telegramChannel) SendRich(ctx context.Context, cfg *Config, do Doer, m 
 		"photo":   {m.Image},
 		"caption": {truncate(tgHTMLEscaper.Replace(m.Text()), 1000)},
 	}
-	body, status, err := postForm(ctx, do, to, form, nil)
+	body, status, err := tgRetry(ctx, func() ([]byte, int, error) {
+		return postForm(ctx, do, to, form, nil)
+	})
 	if err == nil && tgResult(body, status) == nil {
 		return nil
 	}

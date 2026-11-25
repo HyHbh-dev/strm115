@@ -196,12 +196,13 @@ func (e *emby) RefreshPaths(ctx context.Context, paths []string) (int, error) {
 		Items []struct {
 			ID   string `json:"Id"`
 			Path string `json:"Path"`
+			Type string `json:"Type"`
 		} `json:"Items"`
 	}
 	q := url.Values{}
 	q.Set("Recursive", "true")
 	q.Set("IncludeItemTypes", "Movie,Episode,Series,Season")
-	q.Set("Fields", "Path")
+	q.Set("Fields", "Path,Type")
 	q.Set("Limit", "50000")
 	if err := e.do(ctx, http.MethodGet, "/Items", q, &resp); err != nil {
 		return 0, err
@@ -215,6 +216,15 @@ func (e *emby) RefreshPaths(ctx context.Context, paths []string) (int, error) {
 	}
 
 	var ids []string
+	// 分集要「整份重写」元数据，剧/季/电影保持「只补空字段」。
+	//
+	// 这是踩出来的区别：.strm 一落盘，Emby 的实时监控会先扫一遍，把
+	// 分集名记成文件名（`The.Witcher.S04E01.2160p…`）；等刮削写好 nfo
+	// 再 refresh，ReplaceAllMetadata=false 只补空着的字段，Name 已经有值
+	// 就不再覆盖 —— 结果简介是中文的、标题还是文件名，看着像「没刮到」。
+	// 分集名本来就该由 nfo 说了算（本项目的规则），所以这里整份替换；
+	// 剧/季上有用户可能在 Emby 里手动改过的字段，仍然保留。
+	replaceAll := make(map[string]bool, len(resp.Items))
 	seen := make(map[string]bool, len(want))
 	for _, it := range resp.Items {
 		itemPath := strings.ReplaceAll(it.Path, "\\", "/")
@@ -229,6 +239,7 @@ func (e *emby) RefreshPaths(ctx context.Context, paths []string) (int, error) {
 		if hit && !seen[it.ID] {
 			seen[it.ID] = true
 			ids = append(ids, it.ID)
+			replaceAll[it.ID] = strings.EqualFold(it.Type, "Episode")
 		}
 	}
 	if len(ids) == 0 {
@@ -260,7 +271,7 @@ func (e *emby) RefreshPaths(ctx context.Context, paths []string) (int, error) {
 				"MetadataRefreshMode": "FullRefresh",
 				"ImageRefreshMode":    "None",
 				"ReplaceAllImages":    false,
-				"ReplaceAllMetadata":  false,
+				"ReplaceAllMetadata":  replaceAll[id],
 			})
 			mu.Lock()
 			defer mu.Unlock()

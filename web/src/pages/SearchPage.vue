@@ -12,7 +12,7 @@
  * 用 runId 而不是 watch(q)：同一个词连按两次「搜索」也要能重新打一次网络。
  */
 import { computed, ref, watch } from 'vue'
-import { useRoute } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import AppIcon from '@/components/AppIcon.vue'
 import ResourceSearch from '@/components/ResourceSearch.vue'
 import TitleDetail, { type TitleTarget } from '@/components/TitleDetail.vue'
@@ -21,6 +21,7 @@ import TitleDetail, { type TitleTarget } from '@/components/TitleDetail.vue'
 defineOptions({ name: 'SearchPage' })
 
 const route = useRoute()
+const router = useRouter()
 const q = ref('')
 const en = ref('')
 /** 只搜第几季（0 = 全部）；从详情页「第 2 季」按钮或外链 ?season=2 带进来 */
@@ -73,6 +74,18 @@ function findWithTitle(p: { q: string; en: string; season?: number }) {
 }
 
 const hasDetail = computed(() => !!detail.value)
+
+/**
+ * 左侧那颗「返回」在本页里已经退无可退（还在第 1 页）时走这里：真退一步路由。
+ *
+ * 直接打开 /search 进来时历史里没有上一条，`router.back()` 点了跟没点一样；
+ * 这时退回「发现与订阅」比原地不动更符合直觉 —— 用户是从侧栏进来的，
+ * 心里那句就是「退出这个页面」。
+ */
+function goBackRoute() {
+  if (window.history.state?.back) router.back()
+  else router.push('/media-transfer')
+}
 </script>
 
 <template>
@@ -83,7 +96,10 @@ const hasDetail = computed(() => !!detail.value)
         :initial-en="en"
         :initial-season="season"
         :run-id="runId"
+        :detail-open="hasDetail"
         @open-detail="openDetail"
+        @close-detail="closeDetail"
+        @back="goBackRoute"
       />
     </div>
 

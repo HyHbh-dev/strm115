@@ -65,6 +65,27 @@ func TestRecognizeTargets(t *testing.T) {
 			want:  Item{Kind: KindSeries, Title: "某剧", Season: 2, Dir: "某剧/Season 2"},
 		},
 		{
+			// 一季拆成两批发：`PART1` 是分卷标记，不是剧名。留着会让第 3 季
+			// 落进「The Witcher PART1」，Emby 里凭空多出一部没有元数据的剧。
+			name:  "The.Witcher.S03.PART1.2160p.NF.WEB-DL.DDP5.1.Atmos.DV.HDR.H.265-FLUX[TGx]",
+			isDir: true,
+			want: Item{Kind: KindSeries, Title: "The Witcher", Season: 3,
+				Dir: "The Witcher/Season 3"},
+		},
+		{
+			// VOL.2 / CD1 同理
+			name:  "葬送的芙莉莲.S01.VOL.2.1080p",
+			isDir: true,
+			want:  Item{Kind: KindSeries, Title: "葬送的芙莉莲", Season: 1, Dir: "葬送的芙莉莲/Season 1"},
+		},
+		{
+			// 片名里自带 Part 的电影不能被削：没有季号时不做任何剥离
+			name:  "Batman.Knightfall.Part.1.2026.2160p",
+			isDir: true,
+			want: Item{Kind: KindMovie, Title: "Batman Knightfall Part 1", Year: "2026",
+				Dir: "Batman Knightfall Part 1 (2026)"},
+		},
+		{
 			name:  "沙丘2.2024.2160p",
 			isDir: true,
 			want:  Item{Kind: KindMovie, Title: "沙丘2", Year: "2024", Dir: "沙丘2 (2024)"},

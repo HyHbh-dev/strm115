@@ -346,6 +346,15 @@ func Recognize(e Entry, minSizeMB int64) Item {
 		// 「某剧 第1季」「某剧 第2季」两个目录，Emby 里就是两部剧。
 		// 「新番」「日番」同理：它是发布组的分类词，不是片名。
 		title = stripSeason(title)
+		// 分卷标记（`S03.PART1`、`S03 Vol.2`）也要去掉：它是发布方把一季
+		// 拆成两批发出来的记号，不是剧名的一部分。留着的话第 3 季会落进
+		// 「The Witcher PART1」这个新目录，Emby 里等于凭空多出一部剧，
+		// 而且拿 `THEWITCHERS03PART1` 去 TMDB 永远搜不到。
+		// 只在确实解析出季号时才剥：`Batman Knightfall Part 1` 这种
+		// 片名里自带 Part 的，季号为 0，不会被误伤。
+		if it.Season > 0 {
+			title = stripPart(title)
+		}
 		if anime {
 			title = stripAnime(title)
 		}
@@ -475,7 +484,11 @@ var (
 	// 「最后生还者 第一季」会被当成一部叫这个名字的电影。
 	reTitleSeasonCN = regexp.MustCompile(`第\s*(?:[0-9]{1,2}|[一二三四五六七八九十]{1,3})\s*季`)
 	reTitleSeasonEN = regexp.MustCompile(`(?i)\b(?:season|series|s)\s*\d{1,2}\b`)
-	reTitleSep      = regexp.MustCompile(`[\s._\-\[\]()（）]+`)
+	// 分卷标记：`PART1` / `Part.2` / `VOL 2` / `CD1`，只认结尾那一个词。
+	// 锚在结尾是有意的：`Batman Knightfall Part 1 Knightfall` 这种中间带
+	// Part 的真片名不能被削。
+	reTitlePart = regexp.MustCompile(`(?i)[\s._\-]*(?:part|pt|vol|volume|cd)\s*[._\-]?\s*(?:[0-9]{1,2}|i{1,3}|iv|v)\s*$`)
+	reTitleSep  = regexp.MustCompile(`[\s._\-\[\]()（）]+`)
 	// reAnime 认「这是番剧」的名字标记。刻意不收「动画 / 动漫」：
 	// 它们经常出现在片名或发布组名里（「动画版」「动漫电影合集」），
 	// 拿它当剧集信号会把电影搬进 Season 目录。
@@ -494,8 +507,23 @@ func stripSeason(title string) string {
 	return out
 }
 
-// stripAnime 去掉片名里的番剧分类词（新番 / 日番 / OVA …）。
+// stripPart 去掉片名尾巴上的分卷标记（`S03.PART1` 里的 PART1）。
 //
+// 一季被拆成两批发（The Witcher S03 Part 1/2、某些番剧的 VOL.1/2）时，
+// 发布名里会多一个「part/vol/cd + 序号」。它不是剧名：留着会让同一部剧的
+// 不同分卷落进两个剧名目录，Emby 里变成两部剧，且拿这个名字去 TMDB 永远
+// 搜不到（`thewitchers03part1` 不是任何作品的标题）。
+func stripPart(title string) string {
+	out := reTitlePart.ReplaceAllString(title, " ")
+	out = reTitleSep.ReplaceAllString(out, " ")
+	out = strings.TrimSpace(out)
+	if out == "" {
+		return title
+	}
+	return out
+}
+
+// stripAnime 去掉片名里的番剧分类词（新番 / 日番 / OVA …）。
 // 这些词只是发布组的分类标签，留在目录名里会让 TMDB 搜不到：
 // 「葬送的芙莉莲 新番」不是任何一部作品的名字，去 TMDB 只会空手而归。
 func stripAnime(title string) string {

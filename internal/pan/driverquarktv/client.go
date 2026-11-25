@@ -29,7 +29,6 @@ import (
 	"sync"
 	"time"
 
-	"strm115/internal/netproxy"
 	"strm115/internal/pan"
 )
 
@@ -139,7 +138,13 @@ func New(cr Credential) *Client {
 		cred:     cr,
 		base:     DefaultBase,
 		codeBase: DefaultCodeBase,
-		hc:       &http.Client{Timeout: reqTimeout, Transport: &http.Transport{Proxy: netproxy.URL}},
+		// 夸克是国内服务，必须直连。
+		//
+		// 这里曾经跟 TMDB / Telegram 一样挂 netproxy.URL（设置项 net_proxy），
+		// 结果把请求发去了境外节点：drive-pc.quark.cn 的 TLS 握手直接超时，
+		// 日志里只剩一句「夸克请求: 连接失败」，扫目录/转存全线瘫痪十来天都没人
+		// 看出根因。境外接口才需要代理，境内网盘走代理只会更慢更不可达。
+		hc: &http.Client{Timeout: reqTimeout, Transport: &http.Transport{}},
 	}
 }
 

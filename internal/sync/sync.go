@@ -112,6 +112,11 @@ type Progress struct {
 	SourceName  string `json:"source_name"`
 	SourceIndex int    `json:"source_index"`
 	SourceTotal int    `json:"source_total"`
+
+	// Warnings 记「某些来源整块没扫成」这类不影响本轮成功的原因。
+	// 一个库挂了两个网盘，其中一个连不上时，另一个该照常同步、照常刮削；
+	// 但用户必须知道哪一半没扫到，否则「同步完成」就是一句假话。
+	Warnings []string `json:"warnings,omitempty"`
 }
 
 func (j *Job) update(fn func(*Progress)) {
@@ -320,6 +325,8 @@ func (s *Service) run(ctx context.Context, j *Job, lib store.Library, opt Option
 	claims := map[string]claim{}
 	seenBySource := map[int64]map[string]struct{}{}
 	var dropped []string
+	var srcErrs []string
+	scanned := 0
 
 	j.update(func(p *Progress) { p.SourceTotal = len(srcs) })
 
@@ -336,9 +343,26 @@ func (s *Service) run(ctx context.Context, j *Job, lib store.Library, opt Option
 		seen := make(map[string]struct{}, 1024)
 		seenBySource[src.ID] = seen
 		if err := s.scanSource(ctx, j, lib, src, opt, existing, claims, seen, &dropped); err != nil {
-			return err
+			if ctx.Err() != nil {
+				return err
+			}
+			// 单个来源挂掉不该拖垮整个库：另一个网盘照样要同步、要刮削。
+			// 这一源的「这次见到什么」留空，下面的清理逻辑会自然跳过它，
+			// 不会误删它名下的 .strm 与台账行。
+			seenBySource[src.ID] = nil
+			warn := src.Label() + "：" + err.Error()
+			srcErrs = append(srcErrs, warn)
+			s.log.Warn("来源扫描失败，跳过该来源", "lib", lib.Name, "source", src.Label(), "err", err)
+			j.update(func(p *Progress) { p.Warnings = append(p.Warnings, warn) })
+			continue
 		}
+		scanned++
 		s.log.Info("来源扫描完成", "lib", lib.Name, "source", src.Label(), "files", len(seen))
+	}
+
+	// 全军覆没才算这一轮同步失败：此时台账一条没刷新，报错才有意义。
+	if scanned == 0 {
+		return fmt.Errorf("所有来源都扫描失败：%s", strings.Join(srcErrs, "；"))
 	}
 
 	// 去重后的多余副本：台账行也要清掉，否则下次同步它们又会被当成「已存在」。

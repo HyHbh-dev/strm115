@@ -521,10 +521,13 @@ func (s *Server) watchSyncAndNotify(job *syncsvc.Job, lib store.Library) {
 		p := job.Snapshot()
 		switch p.Phase {
 		case "done":
-			s.pushEvent("sync_ok", notify.KindIngest,
-				"✓ 同步完成 · "+lib.Name,
-				fmt.Sprintf("目录 %d · 视频 %d · 写入 %d · 清理 %d · 失败 %d",
-					p.Dirs, p.Files, p.Written, p.Removed, p.Failed))
+			text := fmt.Sprintf("目录 %d · 视频 %d · 写入 %d · 清理 %d · 失败 %d",
+				p.Dirs, p.Files, p.Written, p.Removed, p.Failed)
+			if len(p.Warnings) > 0 {
+				// 有一半来源没扫到还说「同步完成」是假话，必须把缺口写出来。
+				text += "\n⚠ 未扫到的来源：" + strings.Join(p.Warnings, "；")
+			}
+			s.pushEvent("sync_ok", notify.KindIngest, "✓ 同步完成 · "+lib.Name, text)
 		case "error":
 			msg := p.Err
 			if msg == "" {

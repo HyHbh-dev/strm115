@@ -9,7 +9,8 @@
 restart → 校验 /api/session 的 version。全程不跑 npm、不拉镜像层、不构建，
 通常十几秒；ARM64 开发板原生构建要 1~3 分钟。
 
-适用：改了 Go 代码或前端页面。
+适用：改了 Go 代码或前端页面。前端源码 / VERSION 比 webdist 新时，脚本会先
+      自动跑一次 `npm run build`，避免只换二进制导致「页面版本号不更新」。
 不适用：改了 Dockerfile / docker/entrypoint.sh / docker-compose.yml /
         go.mod 依赖 / .env —— 这些必须 `docker compose up -d --build`。
 
@@ -62,10 +63,56 @@ def read_version() -> str:
     return v
 
 
+def webdist_index() -> Path:
+    return ROOT / "internal" / "httpapi" / "webdist" / "index.html"
+
+
+def webdist_stale() -> bool:
+    """前端产物是不是比源码旧。
+
+    两件事会让 webdist 过期：改了 web/src 里的页面，或者只 bump 了 VERSION。
+    后者尤其阴——页面版本号是 vite 构建期写死进 JS 的，只重编 Go 二进制的话
+    前端还是旧号，浏览器刷新也刷不掉，界面会一直提示「页面还是 vX，服务端已经 vY」。
+    """
+    index = webdist_index()
+    if not index.exists():
+        return True
+    built = index.stat().st_mtime
+    watched = [ROOT / "VERSION", ROOT / "web" / "package.json",
+               ROOT / "web" / "index.html", ROOT / "web" / "vite.config.ts"]
+    for base in ("src", "public"):
+        d = ROOT / "web" / base
+        if d.exists():
+            watched += [p for p in d.rglob("*") if p.is_file()]
+    for p in watched:
+        try:
+            if p.stat().st_mtime > built + 1:
+                return True
+        except OSError:
+            continue
+    return False
+
+
+def ensure_webdist() -> None:
+    """源码比产物新就自动重跑 vite build，别让线上停在旧界面。"""
+    if not webdist_stale():
+        print("[1/5] 前端产物是最新的，跳过构建", flush=True)
+        return
+    npm = shutil.which("npm") or shutil.which("npm.cmd")
+    if not npm:
+        sys.exit(
+            "前端产物已过期，但找不到 npm：请装 Node 后重试，或手工执行 "
+            "`cd web && npx vite build`"
+        )
+    print("[1/5] 前端源码有更新，正在构建 dist（vite build）…", flush=True)
+    subprocess.run([npm, "run", "build"], cwd=str(ROOT / "web"), check=True,
+                   shell=(os.name == "nt"))
+
+
 def build(arch: str, version: str) -> Path:
     # go:embed all:webdist 要求构建时前端产物已经在磁盘上。
     # 新 clone 出来的仓库里只有 .gitkeep，直接编译会得到一个没有界面的二进制。
-    index = ROOT / "internal" / "httpapi" / "webdist" / "index.html"
+    index = webdist_index()
     if not index.exists():
         sys.exit(
             "前端产物不存在：先执行 `cd web && npx vite build`（产物在 "
@@ -79,7 +126,7 @@ def build(arch: str, version: str) -> Path:
         "-ldflags", f"-s -w -X main.Version={version}",
         "-o", str(out), "./cmd/server",
     ]
-    print(f"[1/4] 交叉编译 linux/{arch}（version={version}）…", flush=True)
+    print(f"[2/5] 交叉编译 linux/{arch}（version={version}）…", flush=True)
     subprocess.run(cmd, cwd=str(ROOT), env=env, check=True)
     size = out.stat().st_size / 1024 / 1024
     print(f"      产物 {out.relative_to(ROOT)}  {size:.1f} MB", flush=True)
@@ -108,6 +155,7 @@ def main() -> int:
     a = ap.parse_args()
 
     version = read_version()
+    ensure_webdist()
     binary = build(a.arch, version)
     if a.dry_run:
         print("--dry-run：到此为止，没有动远程。")
@@ -135,13 +183,13 @@ def main() -> int:
     cli.connect(a.host, username=a.user, password=a.password, timeout=20,
                 look_for_keys=False, allow_agent=False)
     try:
-        print(f"[2/4] 上传二进制到 {a.host}:{remote_tmp} …", flush=True)
+        print(f"[3/5] 上传二进制到 {a.host}:{remote_tmp} …", flush=True)
         sftp = cli.open_sftp()
         sftp.put(str(binary), remote_tmp)
         sftp.chmod(remote_tmp, 0o755)
         sftp.close()
 
-        print("[3/4] 替换容器内二进制并重启 …", flush=True)
+        print("[4/5] 替换容器内二进制并重启 …", flush=True)
         steps = [
             # 先把镜像里那份旧二进制备份到宿主机，验证失败时可以一键回滚
             f"docker cp {a.container}:/app/strm115 {backup}",
@@ -158,7 +206,7 @@ def main() -> int:
             if out.strip():
                 print("     ", out.strip().splitlines()[-1])
 
-        print("[4/4] 校验 /api/session …", flush=True)
+        print("[5/5] 校验 /api/session …", flush=True)
         check = (f"docker exec {a.container} wget -q -O - -T 3 "
                  f"http://127.0.0.1:6060/api/session")
         ok = False

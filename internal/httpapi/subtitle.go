@@ -80,18 +80,46 @@ func (s *Server) handleLibrarySubtitles(w http.ResponseWriter, r *http.Request) 
 	var req struct {
 		// Redo 为 true 时连已经有字幕的也重做一遍。
 		Redo bool `json:"redo"`
+		// MediaIDs 非空时只补这几条，不再整库扫。
+		//
+		// 为什么要有它：一部剧的详情页点了「补中文字幕」，用户想补的是这部剧
+		// （往往是刚补进来的那一季），不是整库 150 部。整库跑要几小时，
+		// 而前端逐条同步请求又会被 180s 超时打断（单集 AI 翻译实测 200s+）。
+		MediaIDs []int64 `json:"media_ids"`
 	}
 	_ = readJSON(r, &req)
 
-	items, err := s.st.ListMediaForSubtitle(ctx, lib.ID, req.Redo)
-	if err != nil {
-		writeErr(w, http.StatusInternalServerError, err)
-		return
-	}
-	if len(items) == 0 {
-		writeErr(w, http.StatusBadRequest,
-			errors.New("没有需要补字幕的条目（先刮削一次，或勾选「重做全部」）"))
-		return
+	var items []store.Media
+	if len(req.MediaIDs) > 0 {
+		for _, mid := range req.MediaIDs {
+			m, ok, err := s.st.GetMediaByID(ctx, mid)
+			if err != nil || !ok {
+				continue // 台账里没这条就当没勾选，不整单失败
+			}
+			if m.LibraryID != lib.ID {
+				continue // 跨库的 ID 一律忽略，避免从 A 库的任务动 B 库文件
+			}
+			if !req.Redo && strings.TrimSpace(m.SubFile) != "" {
+				continue // 已经有字幕的跳过，和整库模式的语义保持一致
+			}
+			items = append(items, m)
+		}
+		if len(items) == 0 {
+			writeErr(w, http.StatusBadRequest,
+				errors.New("这几条都已有中文字幕（想重下就勾「重新下载/重做」）"))
+			return
+		}
+	} else {
+		items, err = s.st.ListMediaForSubtitle(ctx, lib.ID, req.Redo)
+		if err != nil {
+			writeErr(w, http.StatusInternalServerError, err)
+			return
+		}
+		if len(items) == 0 {
+			writeErr(w, http.StatusBadRequest,
+				errors.New("没有需要补字幕的条目（先刮削一次，或勾选「重做全部」）"))
+			return
+		}
 	}
 
 	job, err := s.startSubtitleJob(lib, items, req.Redo)

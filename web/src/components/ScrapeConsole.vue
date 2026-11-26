@@ -340,7 +340,7 @@ async function cancelScrape() {
 async function startSubtitles(redo: boolean) {
   if (!libId.value) return
   try {
-    const r = await api.scrape.subtitles(libId.value, redo)
+    const r = await api.scrape.subtitles(libId.value, { redo })
     toast.info(
       redo ? `已开始重做全部字幕，共 ${r?.total ?? 0} 条` : `已开始补字幕，共 ${r?.total ?? 0} 条`,
       redo ? '会覆盖已有字幕，跑完统一通知 Emby 重读' : undefined,

@@ -97,6 +97,8 @@ type Episode = {
 type LocalView = {
   exists?: boolean
   id?: number
+  /** 台账里的所属媒体库，补字幕的后台任务要用它 */
+  library_id?: number
   title?: string
   year?: string
   overview?: string
@@ -481,31 +483,85 @@ function rescrapeSeason(g: EpGroup) {
   void rescrapeIDs(g.episodes.map((e) => Number(e.media_id || 0)), `刮削 ${g.label}`)
 }
 
-/* ---------------- 补字幕 ---------------- */
-const subBusy = ref(false)
-async function fetchSubtitle(overwrite = false) {
-  const id = detail.value?.local?.id ?? detail.value?.item?.media_id
-  if (!id) {
-    toast.warning('这条还没有本地刮削记录', '先到「影视刮削」跑一次，再补字幕')
+/* ---------------- 补字幕 ----------------
+ * 以前这里只拿 detail.local.id（剧集取的是「代表集」，往往是 S01E01）去补，
+ * 所以在第四季的详情页点「补中文字幕」，补的是第一季那一集：接口回一句
+ * 「已经有中文字幕」，第四季一集没动 —— 看着就是「点了没反应」。
+ *
+ * 现在按分集提交后台任务（单集 AI 翻译实测 200s 上下，浏览器同步等必然超时），
+ * 按钮上显示进度，任务在服务端跑，抽屉关了也不影响。
+ */
+const subBusy = ref('')
+
+async function subtitleIDs(ids: number[], label: string, redo = false) {
+  const uniq = Array.from(new Set(ids.filter((n) => Number.isFinite(n) && n > 0)))
+  const libID = Number(detail.value?.local?.library_id || 0)
+  if (!uniq.length) {
+    toast.warning('还没有本地刮削记录', '先同步一次让台账收录分集，再回来补字幕')
+    return
+  }
+  // 拿不到库 ID（比如 Emby 源里台账没这一条）就退回单条接口，至少别什么都不做
+  if (!libID) {
+    if (uniq.length !== 1) {
+      toast.warning('找不到所属媒体库', '切到「本地台账」数据源再试，或去「刮削与字幕」整库补')
+      return
+    }
+    subBusy.value = label
+    try {
+      const r: any = await api.scrape.subtitle(uniq[0], redo)
+      if (r?.skipped) toast.info('已经有中文字幕', '要换一份就点「重新下载」')
+      else toast.success(r?.overwritten ? '字幕已覆盖' : '字幕已写入', r?.saved)
+      const k = detail.value?.item?.key
+      if (k) detail.value = (await api.catalog.item(k, source.value)) as Detail
+      void load()
+    } catch (e: any) {
+      toast.warning('补字幕失败', e?.message)
+    } finally {
+      subBusy.value = ''
+    }
     return
   }
   const key = detail.value?.item?.key
-  if (!key) return
-  subBusy.value = true
+  subBusy.value = `${label} 0/${uniq.length}`
   try {
-    const r: any = await api.scrape.subtitle(id, overwrite)
-    if (r?.skipped) toast.info('已经有中文字幕', '要换一份就点「重新下载」')
-    else toast.success(
-      r?.overwritten ? '字幕已重新下载并覆盖' : '字幕已写入本地',
-      r?.server_refresh ? `${r.saved} · 已通知 Emby 重读` : r?.saved,
-    )
-    detail.value = (await api.catalog.item(key, source.value)) as Detail
+    await api.scrape.subtitles(libID, { redo, media_ids: uniq })
+    // 轮询任务进度：走完再刷新详情，别让用户盯着不动的页面
+    for (let i = 0; i < 1800; i++) {
+      await new Promise((r) => setTimeout(r, 2000))
+      const p: any = await api.scrape.subtitleJob(libID).catch(() => null)
+      if (!p) continue
+      if (p.total) subBusy.value = `${label} ${p.done}/${p.total}`
+      if (!p.running) {
+        const bits = [`写入 ${p.saved ?? 0}`]
+        if (p.translated) bits.push(`翻译 ${p.translated}`)
+        if (p.missing) bits.push(`无字幕源 ${p.missing}`)
+        if (p.failed) bits.push(`失败 ${p.failed}`)
+        if (p.mismatch) bits.push(`对不上 ${p.mismatch}`)
+        if (p.phase === 'error') toast.warning('补字幕中断', p.err || p.message)
+        else toast.success(`补字幕完成 · ${bits.join(' · ')}`, 'Emby 已通知重读')
+        break
+      }
+    }
+    if (key) detail.value = (await api.catalog.item(key, source.value)) as Detail
     void load()
   } catch (e: any) {
     toast.warning('补字幕失败', e?.message)
   } finally {
-    subBusy.value = false
+    subBusy.value = ''
   }
+}
+
+function fetchSubtitle(redo = false) {
+  const d = detail.value
+  if (!d) return
+  const ids = d.episodes?.length
+    ? d.episodes.map((e) => Number(e.media_id || 0))
+    : [Number(d.local?.id ?? d.item.media_id ?? 0)]
+  void subtitleIDs(ids, redo ? '重下字幕' : '补字幕', redo)
+}
+
+function fetchSeasonSubtitle(g: EpGroup, redo = false) {
+  void subtitleIDs(g.episodes.map((e) => Number(e.media_id || 0)), '补字幕 ' + g.label, redo)
 }
 
 /* ---------------- 改：编辑元数据 ---------------- */
@@ -1099,11 +1155,20 @@ onMounted(async () => {
                     <button
                       v-if="g.episodes.some((e) => e.media_id)"
                       class="btn btn-sm btn-ghost"
-                      :disabled="!!scrapeBusy || subBusy"
+                      :disabled="!!scrapeBusy || !!subBusy"
                       title="按这一季的分集重刮元数据并补中文字幕"
                       @click="rescrapeSeason(g)"
                     >
                       <AppIcon name="scrape" :size="12" />刮削本季
+                    </button>
+                    <button
+                      v-if="g.episodes.some((e) => e.media_id)"
+                      class="btn btn-sm btn-ghost"
+                      :disabled="!!scrapeBusy || !!subBusy"
+                      title="只给这一季的分集补中文字幕（已有字幕的会跳过）"
+                      @click="fetchSeasonSubtitle(g)"
+                    >
+                      <AppIcon name="file" :size="12" />补字幕
                     </button>
                     <button
                       v-if="g.episodes.length > EP_PREVIEW"
@@ -1132,18 +1197,23 @@ onMounted(async () => {
             <footer v-if="detail" class="drawer-foot">
               <button
                 class="btn btn-tertiary"
-                :disabled="!!scrapeBusy || subBusy"
+                :disabled="!!scrapeBusy || !!subBusy"
                 title="按 IMDb / TMDB 重查元数据，重写 nfo 并补中文字幕；剧集会逐集跑"
                 @click="rescrapeTitle()"
               >
                 <AppIcon name="scrape" :size="14" />{{ scrapeBusy || '重新刮削' }}
               </button>
-              <button class="btn btn-tertiary" :disabled="subBusy || !!scrapeBusy" @click="fetchSubtitle()">
-                <AppIcon name="file" :size="14" />{{ subBusy ? '处理中…' : '补中文字幕' }}
+              <button
+                class="btn btn-tertiary"
+                :disabled="!!subBusy || !!scrapeBusy"
+                title="按分集补齐中文字幕；剧集会逐集跑，进度显示在按钮上"
+                @click="fetchSubtitle()"
+              >
+                <AppIcon name="file" :size="14" />{{ subBusy || '补中文字幕' }}
               </button>
               <button
                 class="btn btn-ghost"
-                :disabled="subBusy || !!scrapeBusy"
+                :disabled="!!subBusy || !!scrapeBusy"
                 title="重新下载并覆盖已有字幕；会通知 Emby 重读"
                 @click="fetchSubtitle(true)"
               >

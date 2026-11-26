@@ -962,20 +962,21 @@ func catalogLocalView(m store.Media) map[string]any {
 		return map[string]any{"exists": false}
 	}
 	return map[string]any{
-		"exists":    true,
-		"id":        m.ID,
-		"title":     firstNonEmptyLocal(m.MetaTitle, m.Title),
-		"year":      firstNonEmptyLocal(m.MetaYear, m.Year),
-		"overview":  m.Overview,
-		"genres":    splitComma(m.Genres),
-		"rating":    m.Rating,
-		"imdb_id":   m.IMDbID,
-		"tmdb_id":   catalogTMDBID(m.TMDbID),
-		"sub_state": m.SubState,
-		"nfo_file":  m.NFOFile,
-		"sub_file":  m.SubFile,
-		"rel_path":  m.RelPath,
-		"status":    m.Status,
+		"exists":     true,
+		"id":         m.ID,
+		"library_id": m.LibraryID,
+		"title":      firstNonEmptyLocal(m.MetaTitle, m.Title),
+		"year":       firstNonEmptyLocal(m.MetaYear, m.Year),
+		"overview":   m.Overview,
+		"genres":     splitComma(m.Genres),
+		"rating":     m.Rating,
+		"imdb_id":    m.IMDbID,
+		"tmdb_id":    catalogTMDBID(m.TMDbID),
+		"sub_state":  m.SubState,
+		"nfo_file":   m.NFOFile,
+		"sub_file":   m.SubFile,
+		"rel_path":   m.RelPath,
+		"status":     m.Status,
 	}
 }
 

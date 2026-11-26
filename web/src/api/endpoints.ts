@@ -261,14 +261,22 @@ export const api = {
     rescrape: (
       mediaId: number,
       body: { imdb_id: string; overwrite?: boolean; subtitles?: boolean },
-    ) => http.post(`/media/${mediaId}/scrape`, body, { timeout: 180_000 }),
+    ) => http.post(`/media/${mediaId}/scrape`, body, { timeout: 600_000 }),
 
     /** ✅ POST /api/media/{id}/subtitle 单条补中文字幕 */
     subtitle: (mediaId: number, overwrite = false) =>
-      http.post(`/media/${mediaId}/subtitle`, { overwrite }, { timeout: 180_000 }),
+      http.post(`/media/${mediaId}/subtitle`, { overwrite }, { timeout: 600_000 }),
 
-    /** ✅ POST /api/libraries/{id}/subtitles 整库补字幕（后台任务） */
-    subtitles: (libId: number, redo = false) => http.post(`/libraries/${libId}/subtitles`, { redo }),
+    /**
+     * ✅ POST /api/libraries/{id}/subtitles 补中文字幕（后台任务）
+     *
+     * 传 media_ids 就只补这几条：详情页补一部剧/一季用它，整库跑动辄几小时。
+     * 单集 AI 翻译实测要 200s 上下，浏览器同步等必然超时，所以一律走任务。
+     */
+    subtitles: (
+      libId: number,
+      body: { redo?: boolean; media_ids?: number[] } = {},
+    ) => http.post(`/libraries/${libId}/subtitles`, body),
     /** ✅ GET /api/libraries/{id}/subtitles/job */
     subtitleJob: (libId: number) => http.get(`/libraries/${libId}/subtitles/job`),
   },

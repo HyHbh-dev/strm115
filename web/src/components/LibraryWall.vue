@@ -429,6 +429,58 @@ const tmdbLink = computed(() => {
   return id ? `https://www.themoviedb.org/${kind}/${id}` : ''
 })
 
+/* ---------------- 重新刮削 ----------------
+ * 以前详情抽屉里只有「补字幕 / 编辑 / 删除」，想重刮一部剧得跳去「刮削控制台」，
+ * 在一个几百条的台账里翻页找它的分集 —— 分卷包补进来的新集甚至还没进台账时，
+ * 那儿根本找不到，看着就像「没有刮削按钮」。这里按片目直接刮：剧集逐个分集重刮，
+ * 单集/电影就刮自己那一条。
+ */
+const scrapeBusy = ref('')
+
+async function rescrapeIDs(ids: number[], label: string) {
+  const uniq = Array.from(new Set(ids.filter((n) => Number.isFinite(n) && n > 0)))
+  if (!uniq.length) {
+    toast.warning('还没有本地刮削记录', '先同步一次让台账收录分集，再回来重刮')
+    return
+  }
+  const key = detail.value?.item?.key
+  const imdb = detail.value?.item?.imdb_id || ''
+  let ok = 0
+  let fail = 0
+  scrapeBusy.value = `${label} 1/${uniq.length}`
+  try {
+    for (let i = 0; i < uniq.length; i++) {
+      scrapeBusy.value = `${label} ${i + 1}/${uniq.length}`
+      try {
+        // imdb 留空时后端会用这条台账自己记的 ID，不会退化成「无 ID 可查」
+        await api.scrape.rescrape(uniq[i], { imdb_id: imdb, overwrite: true, subtitles: true })
+        ok++
+      } catch {
+        fail++
+      }
+    }
+    if (fail) toast.warning(`刮削完成 ${ok} 条，失败 ${fail} 条`, '失败的可在「刮削与字幕」里看原因')
+    else toast.success(`已重新刮削 ${ok} 条`, '元数据、nfo、中文字幕已重写，Emby 已通知重读')
+    if (key) detail.value = (await api.catalog.item(key, source.value)) as Detail
+    void load()
+  } finally {
+    scrapeBusy.value = ''
+  }
+}
+
+function rescrapeTitle() {
+  const d = detail.value
+  if (!d) return
+  const ids = d.episodes?.length
+    ? d.episodes.map((e) => Number(e.media_id || 0))
+    : [Number(d.local?.id ?? d.item.media_id ?? 0)]
+  void rescrapeIDs(ids, '刮削中')
+}
+
+function rescrapeSeason(g: EpGroup) {
+  void rescrapeIDs(g.episodes.map((e) => Number(e.media_id || 0)), `刮削 ${g.label}`)
+}
+
 /* ---------------- 补字幕 ---------------- */
 const subBusy = ref(false)
 async function fetchSubtitle(overwrite = false) {
@@ -1045,6 +1097,15 @@ onMounted(async () => {
                     <span v-if="g.size" class="muted small mono">{{ fmtSize(g.size) }}</span>
                     <span class="grow" />
                     <button
+                      v-if="g.episodes.some((e) => e.media_id)"
+                      class="btn btn-sm btn-ghost"
+                      :disabled="!!scrapeBusy || subBusy"
+                      title="按这一季的分集重刮元数据并补中文字幕"
+                      @click="rescrapeSeason(g)"
+                    >
+                      <AppIcon name="scrape" :size="12" />刮削本季
+                    </button>
+                    <button
                       v-if="g.episodes.length > EP_PREVIEW"
                       class="btn btn-sm btn-ghost"
                       @click="toggleSeason(g)"
@@ -1069,12 +1130,20 @@ onMounted(async () => {
             </div>
 
             <footer v-if="detail" class="drawer-foot">
-              <button class="btn btn-tertiary" :disabled="subBusy" @click="fetchSubtitle()">
+              <button
+                class="btn btn-tertiary"
+                :disabled="!!scrapeBusy || subBusy"
+                title="按 IMDb / TMDB 重查元数据，重写 nfo 并补中文字幕；剧集会逐集跑"
+                @click="rescrapeTitle()"
+              >
+                <AppIcon name="scrape" :size="14" />{{ scrapeBusy || '重新刮削' }}
+              </button>
+              <button class="btn btn-tertiary" :disabled="subBusy || !!scrapeBusy" @click="fetchSubtitle()">
                 <AppIcon name="file" :size="14" />{{ subBusy ? '处理中…' : '补中文字幕' }}
               </button>
               <button
                 class="btn btn-ghost"
-                :disabled="subBusy"
+                :disabled="subBusy || !!scrapeBusy"
                 title="重新下载并覆盖已有字幕；会通知 Emby 重读"
                 @click="fetchSubtitle(true)"
               >

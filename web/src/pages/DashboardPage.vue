@@ -13,7 +13,6 @@
  * 塞进总览接口会拖慢首屏；分开后两边谁慢都不影响另一边先渲染。
  */
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
-import TitleLink from '@/components/TitleLink.vue'
 import AppIcon from '@/components/AppIcon.vue'
 import HEmpty from '@/components/HEmpty.vue'
 import HPanel from '@/components/HPanel.vue'
@@ -524,11 +523,14 @@ const greeting = computed(() => {
           </RouterLink>
         </template>
         <div v-if="recent.length" class="poster-row">
+          <!-- 点海报直进这部片的详情（影视库那个抽屉：分集 / 刮削 / 补字幕都在里面）。
+               以前是跳到 /library 一墙海报让用户自己再找一遍，等于没跳。
+               ?open=local:<台账 id> 由 LibraryWall 认领并立刻弹出来。 -->
           <RouterLink
             v-for="p in recent"
             :key="p.id"
             class="poster"
-            :to="{ path: '/library' }"
+            :to="{ path: '/library', query: { open: 'local:' + p.id } }"
             :title="`${p.name}（${p.year || '—'}）· ${p.library} · ${fmtTime(p.added)}`"
           >
             <div class="poster-art">
@@ -539,9 +541,7 @@ const greeting = computed(() => {
                 {{ p.episodes }} 集
               </span>
             </div>
-            <span class="poster-title">
-              <TitleLink :type="p.type" :media-id="p.id" :title="p.name" :year="p.year">{{ p.name }}</TitleLink>
-            </span>
+            <span class="poster-title">{{ p.name }}</span>
             <span class="poster-sub">{{ p.year || '—' }} · {{ p.library }}</span>
           </RouterLink>
         </div>

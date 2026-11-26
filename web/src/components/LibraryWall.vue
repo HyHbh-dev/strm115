@@ -13,7 +13,7 @@
  *
  * 所有写操作都围绕同一条链：网盘原文件 → 本地 .strm(+nfo/海报/字幕) → Emby 条目。
  */
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import TitleLink from '@/components/TitleLink.vue'
 import AppIcon from './AppIcon.vue'
 import DirPicker from './DirPicker.vue'
@@ -121,15 +121,23 @@ type Lib = { id: number; name: string; server_lib_id?: string }
 const PAGE_SIZE = 30
 
 // 墙上看不到想要的片，直接跳到旁边那个标签去刮，不用先退出页面再点侧栏。
-const emit = defineEmits<{ 'go-scrape': [] }>()
+// opened-key 是「按 key 打开的那条详情已经弹出来了」，父页面据此把 ?open= 从地址栏摘掉。
+const emit = defineEmits<{ 'go-scrape': []; 'opened-key': [] }>()
 
 /**
  * 通知点进来时要落到「某部片」上。
  *
  * 「刮削完成 · 未匹配 3 部」这类推送只看名字还是得自己找，所以链接带上
  * ?q=片名：开着这一页也能直接过滤到那部片，不用重新输关键词。
+ *
+ * openKey 比 initialQ 更直接：总览「最新入库」点海报就是带 local:<id> 过来，
+ * 进来直接弹这部片的详情抽屉（分集、刮削、补字幕都在里面），而不是让用户
+ * 在一墙海报里自己找。
  */
-const props = withDefaults(defineProps<{ initialQ?: string }>(), { initialQ: '' })
+const props = withDefaults(defineProps<{ initialQ?: string; openKey?: string }>(), {
+  initialQ: '',
+  openKey: '',
+})
 
 /* ---------------- 列表状态 ---------------- */
 const loading = ref(false)
@@ -288,6 +296,26 @@ watch(search, () => {
   searchTimer = setTimeout(resetAndLoad, 320)
 })
 watch([libId, source, typ, genre, sortKey], resetAndLoad)
+
+/**
+ * ?open=local:<id> 进来的（总览「最新入库」点海报走这条）：直接弹这条的详情。
+ *
+ * 只认第一次：打开后让父页面把参数从地址栏摘掉，否则关掉抽屉一刷新又弹出来。
+ * 排在 watch(load) 之后无所谓 —— 详情是独立请求，不等这墙加载完。
+ */
+let openedKey = ''
+watch(
+  () => props.openKey,
+  (k) => {
+    const v = String(k || '').trim()
+    if (!v || v === openedKey) return
+    openedKey = v
+    void openDetailByKey(v)
+    // 子组件 setup 阶段同步改路由会打断父组件这一轮 patch，挪到下一个 tick。
+    void nextTick(() => emit('opened-key'))
+  },
+  { immediate: true },
+)
 onBeforeUnmount(() => {
   if (searchTimer) clearTimeout(searchTimer)
 })
@@ -352,13 +380,26 @@ const detailLoading = ref(false)
 /** 每个季分类是否展开。默认每季先露 12 集，长剧不会一屏铺几百行。 */
 const expandedSeason = ref<Record<string, boolean>>({})
 
-async function openDetail(c: Card) {
+function openDetail(c: Card) {
+  void openDetailByKey(c.key)
+}
+
+/**
+ * 按 key 打开详情。
+ *
+ * 详情是独立一次请求，不依赖当前这墙里有没有这条 —— 总览点海报过来时，
+ * 那部片可能排在第 3 页、也可能被搜索框里的关键词挡着，都不该影响点开它。
+ * 剧集用的是台账里某一集的行 id，接口会自己回溯到剧根再列全部分集。
+ */
+async function openDetailByKey(key: string) {
+  const k = (key || '').trim()
+  if (!k) return
   drawer.value = true
   detailLoading.value = true
   detail.value = null
   expandedSeason.value = {}
   try {
-    detail.value = (await api.catalog.item(c.key, source.value)) as Detail
+    detail.value = (await api.catalog.item(k, source.value)) as Detail
   } catch (e: any) {
     toast.warning('读取详情失败', e?.message)
     drawer.value = false

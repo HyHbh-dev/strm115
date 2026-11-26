@@ -29,6 +29,9 @@ const TABS = [
 ] as const
 
 function initialTab(): string {
+  // 带 ?open=local:<id> 来的一律先落到海报墙：这条参数的用途就是弹详情，
+  // 而详情抽屉只在海报墙里。总览点海报、推送里的链接都走这条路。
+  if (String(route.query.open ?? '').trim()) return 'wall'
   const t = String(route.query.tab ?? '')
   return TABS.some((x) => x.value === t) ? t : 'wall'
 }
@@ -39,6 +42,19 @@ const tab = ref<string>(initialTab())
 
 function goNewLibrary() {
   void router.push('/accounts?tab=library&new=1')
+}
+
+/**
+ * 详情已经按 ?open= 弹出来了，把参数从地址栏摘掉。
+ *
+ * 不摘的话，关掉抽屉后一刷新又弹一次；摘掉之后这条地址就是普通的「影视库」，
+ * 后退仍然能回到总览（replace 只改当前这条记录）。
+ */
+function clearOpenKey() {
+  if (!String(route.query.open ?? '').trim()) return
+  const q = { ...route.query }
+  delete q.open
+  void router.replace({ path: '/library', query: q })
 }
 
 // 用 replace 而不是 push：切标签是页内视图变化，不该在浏览器历史里留一串记录，
@@ -74,6 +90,8 @@ watch(
     <LibraryWall
       v-if="tab === 'wall'"
       :initial-q="String(route.query.q || '')"
+      :open-key="String(route.query.open || '')"
+      @opened-key="clearOpenKey"
       @go-scrape="tab = 'scrape'"
     />
     <ScrapeConsole v-else @go-wall="tab = 'wall'" />
